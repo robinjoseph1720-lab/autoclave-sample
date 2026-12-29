@@ -59,6 +59,57 @@
     return px >= x && px <= x + w && py >= y && py <= y + h;
   }
 
+  function distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 0 ? clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1) : 0;
+    const projX = x1 + t * dx;
+    const projY = y1 + t * dy;
+    return { dist: Math.hypot(px - projX, py - projY), x: projX, y: projY };
+  }
+
+  function resolveCircleVsCircle(cx, cy, cr, ox, oy, or) {
+    const dx = cx - ox;
+    const dy = cy - oy;
+    const dist = Math.hypot(dx, dy);
+    const minDist = cr + or;
+    if (dist < minDist) {
+      const nx = dist > 0.001 ? dx / dist : 0;
+      const ny = dist > 0.001 ? dy / dist : -1;
+      return { x: ox + nx * minDist, y: oy + ny * minDist, hit: true, hx: ox + nx * or, hy: oy + ny * or };
+    }
+    return { x: cx, y: cy, hit: false };
+  }
+
+  function resolveCircleVsRect(cx, cy, cr, rx, ry, rw, rh) {
+    const closestX = clamp(cx, rx, rx + rw);
+    const closestY = clamp(cy, ry, ry + rh);
+    const dx = cx - closestX;
+    const dy = cy - closestY;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < cr * cr) {
+      const dist = Math.sqrt(distSq);
+      if (dist > 0.001) {
+        const push = cr - dist;
+        return { x: cx + (dx / dist) * push, y: cy + (dy / dist) * push, hit: true, hx: closestX, hy: closestY };
+      }
+      // Inside rect center fallback: push out along nearest edge
+      const left = cx - rx;
+      const right = rx + rw - cx;
+      const top = cy - ry;
+      const bottom = ry + rh - cy;
+      const m = Math.min(left, right, top, bottom);
+      if (m === left) return { x: rx - cr, y: cy, hit: true, hx: rx, hy: cy };
+      if (m === right) return { x: rx + rw + cr, y: cy, hit: true, hx: rx + rw, hy: cy };
+      if (m === top) return { x: cx, y: ry - cr, hit: true, hx: cx, hy: ry };
+      return { x: cx, y: ry + rh + cr, hit: true, hx: cx, hy: ry + rh };
+    }
+    return { x: cx, y: cy, hit: false };
+  }
+
+  const DECK_BOUNDS = { x: 96, y: 74, w: 768, h: 432 };
+
   class AutoclavePuzzleRoom {
     constructor() {
       this.canvas = document.getElementById("game-canvas");
@@ -121,6 +172,10 @@
       this.restartTimer = 0;
       this.admiringVictory = false;
       this.defeatReason = "";
+
+      this.showBounds = false; // toggled with B key or shown automatically with F3 debug mode
+      this.activeCollisions = new Set(); // IDs of colliders currently contacting a dragged sprite
+      this.lastBumpTime = 0;
 
       this.hover = null; // { id, label, x, y }
       // 3b. Concentric Rotatable Brass Steam-Channel Rings coupled by an interlocking pinion gear
@@ -441,6 +496,96 @@
       return this.cannonBalls.reduce((sum, b) => sum + (b.loaded ? 1 : 0), 0);
     }
 
+    _getCollisionShapes() {
+      const pinOff = this.ringsCoupled ? 0 : 7;
+      const canX = 776 + this.cannonShiftX;
+      const canY = 336 + this.cannonDrop;
+      const shapes = [];
+
+      // 1. VALVES (circle interaction bounds)
+      for (const v of this.valves) {
+        shapes.push({ id: v.id, group: "valve", type: "circle", x: v.x, y: v.y, r: v.r + 6, solid: true });
+      }
+
+      // 2. GEARS & RINGS (circles & annuli)
+      shapes.push({ id: "driveGear", group: "gear", type: "circle", x: 158, y: 326, r: 34, solid: false });
+      shapes.push({ id: "outGear", group: "gear", type: "circle", x: 262, y: 326, r: 30, solid: false });
+      if (this.gearInstalled) {
+        shapes.push({ id: "midGear", group: "gear", type: "circle", x: 212, y: 326, r: 26, solid: false });
+      } else {
+        shapes.push({ id: "looseGear", group: "gear", type: "circle", x: this.looseGearPos.x, y: this.looseGearPos.y, r: 28, solid: false });
+      }
+      shapes.push({ id: "ringPinion", group: "gear", type: "circle", x: 456 + 52 + pinOff, y: 344 + 52 + pinOff, r: 16, solid: false });
+      for (const ring of this.rings) {
+        shapes.push({ id: ring.id, group: "gear", type: "ring", x: 456, y: 344, rMin: ring.hitMin, rMax: ring.hitMax, solid: false });
+      }
+
+      // 3. ROPES & PULLEYS (capsule & circle interaction bounds)
+      shapes.push({ id: "rigWinch", group: "rope", type: "circle", x: this.rigWinchPos.x, y: this.rigWinchPos.y, r: 28, solid: true });
+      shapes.push({ id: "guideSheave", group: "rope", type: "circle", x: 668, y: 104, r: 17, solid: true });
+      shapes.push({ id: "ballastPulley", group: "rope", type: "circle", x: 776, y: 152, r: 18, solid: true });
+      shapes.push({ id: "ropeMainSpan", group: "rope", type: "capsule", x1: this.rigWinchPos.x, y1: this.rigWinchPos.y - 16, x2: 668, y2: 92, r: 9, solid: false });
+      shapes.push({ id: "ropeGuideToPulley", group: "rope", type: "capsule", x1: 676, y1: 104, x2: 768, y2: 142, r: 8, solid: false });
+      shapes.push({ id: "ropeStayLine", group: "rope", type: "capsule", x1: 662, y1: 114, x2: 456, y2: 250, r: 8, solid: false });
+
+      // 4. MACHINERY (solid AABB & circle bounds)
+      shapes.push({ id: "gearPlate", group: "machinery", type: "rect", x: 110, y: 262, w: 190, h: 128, solid: true });
+      shapes.push({ id: "pressureGauge", group: "machinery", type: "circle", x: 628, y: 282, r: 38, solid: true });
+      shapes.push({ id: "autoclaveBody", group: "machinery", type: "rect", x: 342, y: 256, w: 256, h: 160, solid: true });
+      shapes.push({ id: "cannonCarriage", group: "machinery", type: "rect", x: canX - 58, y: canY - 22, w: 116, h: 62, solid: true });
+      shapes.push({ id: "trayRack", group: "machinery", type: "rect", x: 244, y: 448, w: 316, h: 52, solid: false });
+      shapes.push({ id: "shotRack", group: "machinery", type: "rect", x: 646, y: 464, w: 198, h: 34, solid: false });
+
+      return shapes;
+    }
+
+    _resolveDragCollisions(dragId, rawX, rawY, radius) {
+      let x = clamp(rawX, DECK_BOUNDS.x + radius, DECK_BOUNDS.x + DECK_BOUNDS.w - radius);
+      let y = clamp(rawY, DECK_BOUNDS.y + radius, DECK_BOUNDS.y + DECK_BOUNDS.h - radius);
+      this.activeCollisions.clear();
+
+      // Determine which solid machinery colliders are valid pass-through drop targets for this sprite
+      const allowGearPlate = dragId === "looseGear";
+      const allowAutoclave = dragId.startsWith("tray_") && !this.doorClosed;
+      const allowCannon = dragId.startsWith("ball_");
+
+      const shapes = this._getCollisionShapes();
+      let bumped = null;
+
+      for (const s of shapes) {
+        if (!s.solid) continue;
+        if (allowGearPlate && s.id === "gearPlate") continue;
+        if (allowAutoclave && s.id === "autoclaveBody") continue;
+        if (allowCannon && s.id === "cannonCarriage") continue;
+
+        let res = { x, y, hit: false };
+        if (s.type === "circle") {
+          res = resolveCircleVsCircle(x, y, radius, s.x, s.y, s.r);
+        } else if (s.type === "rect") {
+          res = resolveCircleVsRect(x, y, radius, s.x, s.y, s.w, s.h);
+        }
+
+        if (res.hit) {
+          x = res.x;
+          y = res.y;
+          this.activeCollisions.add(s.id);
+          bumped = { id: s.id, x: res.hx, y: res.hy };
+        }
+      }
+
+      // Re-clamp against deck hull walls after separation push-out
+      x = clamp(x, DECK_BOUNDS.x + radius, DECK_BOUNDS.x + DECK_BOUNDS.w - radius);
+      y = clamp(y, DECK_BOUNDS.y + radius, DECK_BOUNDS.y + DECK_BOUNDS.h - radius);
+
+      if (bumped && this.time - this.lastBumpTime > 0.14) {
+        this.lastBumpTime = this.time;
+        this._emitSparkles(bumped.x, bumped.y, "#f0c869", 3);
+        this.sound.playTone({ type: "triangle", startFreq: 195, endFreq: 135, duration: 0.045, gain: 0.025 });
+      }
+
+      return { x, y };
+    }
+
     _toDeckCoords(px, py) {
       // Inverse-rotate screen-world coordinates by live deckTilt so clicks stay 100% accurate
       const cx = WORLD_W / 2;
@@ -671,11 +816,15 @@
         this.cursorWorld.y = pt.y;
 
         if (this.drag && this.drag.pointerId === e.pointerId) {
-          this.drag.x = pt.x;
-          this.drag.y = pt.y;
           if (Math.hypot(pt.x - this.drag.startX, pt.y - this.drag.startY) > 8) {
             this.drag.moved = true;
           }
+          const radius = this.drag.id === "looseGear" ? 22 : this.drag.id.startsWith("ball_") ? 16 : 20;
+          const resolved = this.drag.moved
+            ? this._resolveDragCollisions(this.drag.id, pt.x, pt.y, radius)
+            : { x: pt.x, y: pt.y };
+          this.drag.x = resolved.x;
+          this.drag.y = resolved.y;
           this.canvas.style.cursor = "grabbing";
           return;
         }
@@ -737,6 +886,7 @@
         if (!this.drag || this.drag.pointerId !== e.pointerId) return;
         const d = this.drag;
         this.drag = null;
+        this.activeCollisions.clear();
         this.canvas.style.cursor = "default";
 
         if (!d.moved) {
@@ -1178,6 +1328,14 @@
         this.ui.btnDebug.setAttribute("aria-pressed", String(on));
         return;
       }
+      if (code === "KeyB") {
+        this.showBounds = !this.showBounds;
+        this._showToast(
+          this.showBounds ? "Collision & interaction bounds: ON" : "Collision bounds: OFF",
+          this.showBounds ? "#6df7c0" : "#9fb2b8"
+        );
+        return;
+      }
       if (code === "KeyH") {
         if (this.state === STATE.TUTORIAL) {
           this._setState(this.tutorialReturnState === STATE.PLAYING ? STATE.PLAYING : STATE.MENU);
@@ -1310,6 +1468,25 @@
           x: this.rigWinchPos.x + 14,
           y: this.rigWinchPos.y - 38
         };
+      }
+
+      // 0b. Overhead Rigging Ropes & Pulley Sheaves (capsule & circle interaction bounds)
+      const ropeLines = [
+        [this.rigWinchPos.x, this.rigWinchPos.y - 16, 668, 92],
+        [676, 104, 768, 142],
+        [662, 114, 456, 250]
+      ];
+      for (const [x1, y1, x2, y2] of ropeLines) {
+        const hit = distToSegment(px, py, x1, y1, x2, y2);
+        if (hit.dist <= 10) {
+          const txt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
+          return {
+            id: "rigWinch",
+            label: `Rigging Rope: ${txt}  (Click/Wheel to adjust winch tension)`,
+            x: hit.x,
+            y: hit.y - 18
+          };
+        }
       }
 
       // 1. Steam Valves
@@ -1965,8 +2142,11 @@
       // 3. Foreground depth vignette
       this.env.renderForeground(ctx);
 
-      // 4. Diegetic drag drop-zone cue & selection reticle move with the tilted deck
+      // 4. Diegetic drag drop-zone cue, collision bounds overlay & selection reticle
       this._renderDropZones(ctx);
+      if (this.showBounds || this.engine.showDebug) {
+        this._renderCollisionBounds(ctx);
+      }
       this._renderSelectionReticle(ctx);
       ctx.restore();
 
@@ -3395,6 +3575,67 @@
         ctx.fill();
       }
       ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    _renderCollisionBounds(ctx) {
+      const palette = {
+        valve: { stroke: "rgba(92, 224, 242, 0.8)", fill: "rgba(92, 224, 242, 0.1)" },
+        gear: { stroke: "rgba(255, 210, 102, 0.8)", fill: "rgba(255, 210, 102, 0.09)" },
+        rope: { stroke: "rgba(232, 168, 92, 0.8)", fill: "rgba(232, 168, 92, 0.1)" },
+        machinery: { stroke: "rgba(114, 245, 192, 0.72)", fill: "rgba(114, 245, 192, 0.06)" }
+      };
+
+      ctx.save();
+      // Playable hold boundary perimeter
+      ctx.strokeStyle = "rgba(114, 245, 192, 0.55)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([10, 6]);
+      ctx.strokeRect(DECK_BOUNDS.x, DECK_BOUNDS.y, DECK_BOUNDS.w, DECK_BOUNDS.h);
+      ctx.setLineDash([]);
+
+      for (const s of this._getCollisionShapes()) {
+        const hit = this.activeCollisions.has(s.id);
+        const col = hit
+          ? { stroke: "rgba(255, 102, 82, 0.98)", fill: "rgba(255, 102, 82, 0.25)" }
+          : palette[s.group];
+        ctx.strokeStyle = col.stroke;
+        ctx.fillStyle = col.fill;
+        ctx.lineWidth = hit ? 2.8 : 1.5;
+
+        if (s.type === "circle") {
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else if (s.type === "rect") {
+          ctx.fillRect(s.x, s.y, s.w, s.h);
+          ctx.strokeRect(s.x, s.y, s.w, s.h);
+        } else if (s.type === "ring") {
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.rMax, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.rMin, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (s.type === "capsule") {
+          ctx.lineCap = "round";
+          ctx.lineWidth = s.r * 2;
+          ctx.strokeStyle = col.fill;
+          ctx.beginPath();
+          ctx.moveTo(s.x1, s.y1);
+          ctx.lineTo(s.x2, s.y2);
+          ctx.stroke();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = col.stroke;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(s.x1, s.y1);
+          ctx.lineTo(s.x2, s.y2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
       ctx.restore();
     }
 
