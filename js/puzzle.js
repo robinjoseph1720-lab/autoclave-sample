@@ -189,6 +189,18 @@
       this.gearAnimT = 0;
       this.gearAngle = 0;
       this.gearBoostVel = 0;
+      this.gearMom = {
+        driveAngle: 0,
+        midAngle: 0,
+        outAngle: 0,
+        driveVel: 0,
+        midVel: 0,
+        outVel: 0,
+        pinionVel: 0,
+        pinionSpin: 0,
+        pulsePhase: 0,
+        ringKick: 0
+      };
       this.looseGearAngle = 0;
       this.looseGearTargetAngle = 0;
       this.looseGearPos = { x: 142, y: 466 };
@@ -271,6 +283,64 @@
       if (this.cycleProgress < 0.3) return "HEAT";
       if (this.cycleProgress < 0.72) return "HOLD";
       return "VENT";
+    }
+
+    _updateGearMomentum(dt) {
+      const m = this.gearMom;
+      const flow = this._getSteamFlow();
+
+      // Smooth manual crank damping & secondary wheel animations
+      this.gearBoostVel = lerp(this.gearBoostVel, 0, Math.min(1, dt * 3.4));
+      this.looseGearAngle = lerp(this.looseGearAngle, this.looseGearTargetAngle, Math.min(1, dt * 11));
+      this.doorWheelAngle = lerp(this.doorWheelAngle, this.doorWheelTargetAngle, Math.min(1, dt * 10));
+
+      // Determine cycle-driven torque target on the primary Drive Gear
+      let targetDriveVel = (0.45 + flow.intakeLevel * 0.72) + this.gearBoostVel;
+      if (this.cycling) {
+        if (this.cyclePhase === "HEAT") {
+          targetDriveVel = 5.8 + this.gearBoostVel;
+        } else if (this.cyclePhase === "HOLD") {
+          targetDriveVel = 3.2 + Math.sin(this.time * 7.2) * 1.4 + this.gearBoostVel;
+        } else if (this.cyclePhase === "VENT") {
+          // Rapid depressurization triggers reverse blowback torque across coupled gears!
+          targetDriveVel = -3.6 + this.gearBoostVel;
+        }
+      }
+
+      // 1. Primary Drive Gear accelerates with inertia
+      m.driveVel = lerp(m.driveVel, targetDriveVel, Math.min(1, dt * 4.5));
+      m.driveAngle += dt * m.driveVel;
+
+      // 2. Center Pinion Gear (12 -> 9 tooth ratio = -1.333x) transfers momentum when installed
+      const targetMidVel = this.gearInstalled ? -m.driveVel * (12 / 9) : 0;
+      m.midVel = lerp(m.midVel, targetMidVel, Math.min(1, dt * (this.gearInstalled ? 6.5 : 2.2)));
+      m.midAngle += dt * m.midVel;
+
+      // 3. Output Gear (9 -> 10 tooth ratio = -0.9x) receives cascaded momentum from Center Pinion
+      const targetOutVel = this.gearInstalled ? -m.midVel * (9 / 10) : 0;
+      m.outVel = lerp(m.outVel, targetOutVel, Math.min(1, dt * (this.gearInstalled ? 5.2 : 2.2)));
+      m.outAngle += dt * m.outVel;
+
+      // 4. Ring Coupling Pinion receives momentum across the horizontal brass drive shaft when coupled
+      const targetPinionVel = (this.gearInstalled && this.ringsCoupled) ? m.outVel * 1.25 : 0;
+      m.pinionVel = lerp(m.pinionVel, targetPinionVel, Math.min(1, dt * (this.ringsCoupled ? 4.2 : 2.0)));
+      m.pinionSpin += dt * m.pinionVel;
+
+      // Elastic torque shimmer transferred to coupled steam rings during heavy cycle surges
+      const surgeAmp = (this.cycling && this.ringsCoupled && this.gearInstalled)
+        ? clamp(Math.abs(m.pinionVel) * 0.008, 0, 0.045)
+        : 0;
+      m.ringKick = Math.sin(this.time * 18) * surgeAmp;
+
+      // Travelling momentum glow phase along drive rod
+      m.pulsePhase = (m.pulsePhase + dt * (m.outVel * 0.45)) % 1;
+      if (m.pulsePhase < 0) m.pulsePhase += 1;
+
+      // Keep legacy gearAngle synced & emit intake exhaust puffs at high flow
+      this.gearAngle = m.driveAngle;
+      if (this.gearInstalled && flow.intakeLevel === 2 && Math.random() < dt * 3.5) {
+        this._emitSteam(205, 258, 1, -0.15, -0.9);
+      }
     }
 
     _updatePressure(dt) {
@@ -1593,21 +1663,8 @@
         }
       }
 
-      // Smooth manual gear rotation damping & handwheel rotation
-      this.gearBoostVel = lerp(this.gearBoostVel, 0, Math.min(1, dt * 3.8));
-      this.looseGearAngle = lerp(this.looseGearAngle, this.looseGearTargetAngle, Math.min(1, dt * 11));
-      this.doorWheelAngle = lerp(this.doorWheelAngle, this.doorWheelTargetAngle, Math.min(1, dt * 10));
-
-      // Spinning gear train once installed — physically driven by Valve A intake steam flow!
-      const flow = this._getSteamFlow();
-      if (this.gearInstalled) {
-        const intakeFactor = 0.45 + flow.intakeLevel * 0.72;
-        const speed = (this.cycling ? 2.6 : intakeFactor) + this.gearBoostVel;
-        this.gearAngle += dt * speed;
-        if (flow.intakeLevel === 2 && Math.random() < dt * 3.5) {
-          this._emitSteam(205, 258, 1, -0.15, -0.9);
-        }
-      }
+      // Update cycle-driven angular momentum transfer across all coupled gears
+      this._updateGearMomentum(dt);
 
       // Live relief chimney venting proportional to Valve C opening
       if (flow.reliefLevel > 0 && Math.random() < dt * (flow.reliefLevel * 4.2)) {
@@ -2003,22 +2060,36 @@
       ctx.fill();
       ctx.stroke();
 
-      // Horizontal drive rod linking output gear right into autoclave door lock
+      // Horizontal drive rod linking output gear right into autoclave door lock & coupling pinion
       ctx.fillStyle = this.gearInstalled ? "#66d9a8" : "#704a34";
       ctx.fillRect(284, 321, 64, 10);
       ctx.strokeStyle = "#1e150e";
       ctx.lineWidth = 1.5;
       ctx.strokeRect(284, 321, 64, 10);
 
-      // Left Drive Gear
-      this._drawToothedGear(ctx, 158, 326, 30, 12, this.gearAngle * 0.85, "#a67936", "#d8b468");
+      // Travelling momentum transfer wave along drive rod when torque cascades
+      if (this.gearInstalled && Math.abs(this.gearMom.outVel) > 0.3) {
+        const px = 286 + this.gearMom.pulsePhase * 56;
+        const pCol = this.gearMom.outVel < -0.4
+          ? "rgba(126, 230, 245, 0.9)"
+          : this.cyclePhase === "HEAT"
+            ? "rgba(255, 212, 102, 0.95)"
+            : "rgba(114, 245, 192, 0.9)";
+        ctx.fillStyle = pCol;
+        ctx.beginPath();
+        ctx.roundRect(px - 6, 322, 12, 8, 3);
+        ctx.fill();
+      }
 
-      // Right Output Gear
-      this._drawToothedGear(ctx, 262, 326, 26, 10, this.gearAngle * 1.0, "#8f6a33", "#c8a356");
+      // Left Drive Gear (real angular momentum)
+      this._drawToothedGear(ctx, 158, 326, 30, 12, this.gearMom.driveAngle, "#a67936", "#d8b468");
+
+      // Right Output Gear (real cascaded angular momentum)
+      this._drawToothedGear(ctx, 262, 326, 26, 10, this.gearMom.outAngle, "#8f6a33", "#c8a356");
 
       // Center Shaft (empty or filled with snapped pinion)
       if (this.gearInstalled) {
-        this._drawToothedGear(ctx, 212, 326, 22, 9, -this.gearAngle * 1.15, "#d8ac54", "#ffe08c");
+        this._drawToothedGear(ctx, 212, 326, 22, 9, this.gearMom.midAngle, "#d8ac54", "#ffe08c");
       } else {
         const pulse = 0.45 + 0.55 * Math.sin(this.time * 4.5);
         ctx.strokeStyle = `rgba(240, 200, 105, ${pulse.toFixed(3)})`;
@@ -2040,6 +2111,30 @@
       ctx.font = "700 10px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(this.gearInstalled ? "LOCK DRIVE: ENGAGED" : "LOCK DRIVE: MISSING GEAR", 205, 282);
+
+      // Live momentum / RPM transfer readout along bottom of gear plate
+      const rpm = Math.round(Math.abs(this.gearMom.outVel) * 14);
+      const dirTxt = this.gearMom.outVel < -0.5 ? "REV ▼" : this.gearMom.outVel > 0.5 ? "FWD ▲" : "IDLE";
+      const badgeTxt = !this.gearInstalled
+        ? "NO TRANSFER"
+        : this.cycling
+          ? `${this.cyclePhase} · ${dirTxt} ${rpm} RPM`
+          : `${this.ringsCoupled ? "COUPLED" : "ISOLATED"} · ${rpm} RPM`;
+      ctx.fillStyle = "rgba(6, 18, 24, 0.88)";
+      ctx.beginPath();
+      ctx.roundRect(132, 367, 146, 17, 5);
+      ctx.fill();
+      ctx.fillStyle = !this.gearInstalled
+        ? "#b8a074"
+        : this.gearMom.outVel < -0.5
+          ? "#7ee2f2"
+          : this.cyclePhase === "HEAT"
+            ? "#ffd266"
+            : "#6df7c0";
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeTxt, 205, 375.5);
 
       ctx.restore();
     }
@@ -2342,9 +2437,10 @@
         // Subtle interlocking gear teeth around the mated inner/outer edges
         const teethCount = ring.id === "outerRing" ? 28 : 24;
         const toothDir = ring.id === "outerRing" ? -1 : 1;
+        const kick = ring.id === "outerRing" ? this.gearMom.ringKick : -this.gearMom.ringKick;
         ctx.save();
         ctx.translate(cx, cy);
-        ctx.rotate(ring.angle);
+        ctx.rotate(ring.angle + kick);
         ctx.strokeStyle = aligned ? "#72f5c0" : "#6e5128";
         ctx.lineWidth = 2;
         for (let t = 0; t < teethCount; t++) {
@@ -2407,7 +2503,7 @@
         pinY,
         9.5,
         8,
-        this.pinionAngle,
+        this.pinionAngle + this.gearMom.pinionSpin,
         this.ringsCoupled ? "#e0b65c" : "#6d6052",
         this.ringsCoupled ? "#6df7c0" : "#b89c72"
       );
