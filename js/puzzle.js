@@ -6,9 +6,42 @@
 
   const TARGET_PSI_MIN = 65;
   const TARGET_PSI_MAX = 75;
+  const DANGER_PSI = 80;
   const BASE_PSI = 15;
   const TARGET_BALLAST = 2; // 2 * 60kg = 120kg exact counterbalance
   const CYCLE_DURATION = 3.8;
+  const TIME_LIMIT = 180; // 3:00 before hold floods
+  const MAX_INTEGRITY = 3; // 3 boiler rupture strikes -> DEFEAT
+  const OVERPRESSURE_STRIKE_SEC = 5.5;
+  const RESTART_DURATION = 0.28;
+
+  const STATE = {
+    MENU: "menu",
+    TUTORIAL: "tutorial",
+    PLAYING: "playing",
+    VICTORY: "victory",
+    DEFEAT: "defeat",
+    RESTART: "restart"
+  };
+
+  const TUTORIAL_STEPS = [
+    {
+      title: "1. Fit the Brass Gear",
+      body: "Click or drag the loose brass gear on the lower-left deck onto the center gear shaft. Once all three gears mesh, the autoclave door unlocks."
+    },
+    {
+      title: "2. Load All 3 Sealed Trays",
+      body: "Open the autoclave door (Space, Enter, Q/E, or click), move all 3 sealed specimen trays inside, then close and clamp the door shut."
+    },
+    {
+      title: "3. Balance Cannon Ballast",
+      body: "Load 2 of the 3 iron cannonballs (60 kg each) from the right shot rack into the hanging sling to level the balance beam at exactly 120 kg."
+    },
+    {
+      title: "4. Tune Valves & Avoid Rupture",
+      body: "Rotate Steam Valves (Q/E, scroll wheel, click, or right-click) to hit 65–75 PSI. Staying above 80 PSI drains hull integrity (3 strikes = Defeat). Once all green, press CYCLE!"
+    }
+  ];
 
   function clamp(v, min, max) {
     return Math.max(min, Math.min(max, v));
@@ -39,17 +72,53 @@
         chipPressure: document.getElementById("chip-pressure"),
         chipTrays: document.getElementById("chip-trays"),
         chipCycle: document.getElementById("chip-cycle"),
+        timerWrap: document.getElementById("hud-timer-wrap"),
+        timer: document.getElementById("hud-timer"),
+        integrityWrap: document.getElementById("hud-integrity-wrap"),
+        integrity: document.getElementById("hud-integrity"),
+        controlsBar: document.getElementById("controls-bar"),
+        btnMenu: document.getElementById("btn-menu"),
+        btnHelp: document.getElementById("btn-help"),
         btnReset: document.getElementById("btn-reset"),
         btnMute: document.getElementById("btn-mute"),
         btnDebug: document.getElementById("btn-debug"),
         btnStart: document.getElementById("btn-start"),
+        btnTutorial: document.getElementById("btn-tutorial"),
+        tutStepLabel: document.getElementById("tut-step-label"),
+        tutTitle: document.getElementById("tut-title"),
+        tutBody: document.getElementById("tut-body"),
+        tutDots: document.getElementById("tut-dots"),
+        btnTutPrev: document.getElementById("btn-tut-prev"),
+        btnTutNext: document.getElementById("btn-tut-next"),
+        btnTutSkip: document.getElementById("btn-tut-skip"),
         btnPlayAgain: document.getElementById("btn-play-again"),
         btnAdmire: document.getElementById("btn-admire"),
-        overlayIntro: document.getElementById("overlay-intro"),
-        overlayWin: document.getElementById("overlay-win"),
+        btnWinMenu: document.getElementById("btn-win-menu"),
+        btnDefRestart: document.getElementById("btn-def-restart"),
+        btnDefTut: document.getElementById("btn-def-tut"),
+        btnDefMenu: document.getElementById("btn-def-menu"),
+        overlayMenu: document.getElementById("overlay-menu"),
+        overlayTutorial: document.getElementById("overlay-tutorial"),
+        overlayVictory: document.getElementById("overlay-victory"),
+        overlayDefeat: document.getElementById("overlay-defeat"),
+        overlayRestart: document.getElementById("overlay-restart"),
         winTime: document.getElementById("win-time"),
-        winMoves: document.getElementById("win-moves")
+        winMoves: document.getElementById("win-moves"),
+        winHull: document.getElementById("win-hull"),
+        winRank: document.getElementById("win-rank"),
+        defeatReason: document.getElementById("defeat-reason"),
+        defGears: document.getElementById("def-gears"),
+        defBallast: document.getElementById("def-ballast"),
+        defTrays: document.getElementById("def-trays"),
+        defTime: document.getElementById("def-time")
       };
+
+      this.state = STATE.MENU;
+      this.tutorialStep = 0;
+      this.tutorialReturnState = STATE.MENU;
+      this.restartTimer = 0;
+      this.admiringVictory = false;
+      this.defeatReason = "";
 
       this.hover = null; // { id, label, x, y }
       this.selectedId = "looseGear";
@@ -78,15 +147,19 @@
 
       this._bindUI();
       this._bindPointer();
+      this._setState(STATE.MENU);
       this._syncHUD();
       this.engine.start();
     }
 
     _initState() {
-      this.started = false;
-      this.won = false;
       this.elapsed = 0;
+      this.timeLeft = TIME_LIMIT;
+      this.integrity = MAX_INTEGRITY;
+      this.overpressureTimer = 0;
       this.moves = 0;
+      this.admiringVictory = false;
+      this.defeatReason = "";
 
       // 1. Steam Valves (3-position rotary dials: 0, 1, 2)
       this.valves = [
@@ -178,20 +251,167 @@
       );
     }
 
+    _setState(nextState) {
+      this.state = nextState;
+      this.drag = null;
+      this.hover = null;
+      this.canvas.style.cursor = "default";
+
+      this.ui.overlayMenu.hidden = nextState !== STATE.MENU;
+      this.ui.overlayTutorial.hidden = nextState !== STATE.TUTORIAL;
+      this.ui.overlayVictory.hidden = nextState !== STATE.VICTORY || this.admiringVictory;
+      this.ui.overlayDefeat.hidden = nextState !== STATE.DEFEAT;
+      this.ui.overlayRestart.hidden = nextState !== STATE.RESTART;
+
+      this.ui.controlsBar.hidden = nextState !== STATE.PLAYING;
+      this.ui.btnMenu.hidden = nextState === STATE.MENU;
+      this.ui.btnReset.hidden = nextState === STATE.MENU || nextState === STATE.RESTART;
+
+      if (nextState === STATE.TUTORIAL) {
+        this._renderTutorialStep();
+      }
+    }
+
+    _renderTutorialStep() {
+      const step = TUTORIAL_STEPS[this.tutorialStep] || TUTORIAL_STEPS[0];
+      this.ui.tutStepLabel.textContent = `Step ${this.tutorialStep + 1} of ${TUTORIAL_STEPS.length}`;
+      this.ui.tutTitle.textContent = step.title;
+      this.ui.tutBody.textContent = step.body;
+
+      const dots = this.ui.tutDots.querySelectorAll(".tut-dot");
+      dots.forEach((d, idx) => d.classList.toggle("active", idx === this.tutorialStep));
+
+      this.ui.btnTutPrev.disabled = this.tutorialStep === 0;
+      this.ui.btnTutPrev.style.opacity = this.tutorialStep === 0 ? "0.45" : "1";
+      this.ui.btnTutNext.textContent =
+        this.tutorialStep === TUTORIAL_STEPS.length - 1 ? "Start Hold" : "Next";
+      this.ui.btnTutSkip.textContent =
+        this.tutorialReturnState === STATE.PLAYING ? "Resume" : "Skip";
+    }
+
+    _openTutorial(returnState) {
+      this.tutorialReturnState = returnState;
+      this.tutorialStep = 0;
+      this._setState(STATE.TUTORIAL);
+    }
+
+    _triggerDefeat(reason) {
+      if (this.state !== STATE.PLAYING) return;
+      this.defeatReason = reason;
+      this.cycling = false;
+      this.shakeTime = 0.55;
+      this.shakePower = 10;
+      this._emitSteam(456, 256, 30, 0, -1.2);
+      this.sound.errorBuzz();
+      this.sound.playTone({ type: "sawtooth", startFreq: 190, endFreq: 55, duration: 0.65, gain: 0.09 });
+
+      this.ui.defeatReason.textContent = reason;
+      this.ui.defGears.textContent = this.gearInstalled ? "Meshed" : "Missing";
+      this.ui.defBallast.textContent = `${this._loadedBallastCount() * 60}kg`;
+      this.ui.defTrays.textContent = `${this._loadedTrayCount()}/3`;
+      this.ui.defTime.textContent = `${this.elapsed.toFixed(1)}s`;
+
+      this._syncHUD();
+      this._setState(STATE.DEFEAT);
+    }
+
+    _triggerVictory() {
+      this.cycling = false;
+      this.cycleProgress = 1;
+      this.sterilized = true;
+      this.doorClosed = false;
+      this.admiringVictory = false;
+      for (const t of this.trays) t.sterile = true;
+
+      this.sound.victory();
+      this._emitSparkles(456, 344, "#72f5c0", 30);
+      this._emitSteam(456, 250, 26, 0, -1.2);
+
+      const rank =
+        this.integrity === MAX_INTEGRITY && this.elapsed < 75
+          ? "S"
+          : this.integrity >= 2 && this.elapsed < 125
+            ? "A"
+            : "B";
+
+      this.ui.winTime.textContent = `${this.elapsed.toFixed(1)}s`;
+      this.ui.winMoves.textContent = String(this.moves);
+      this.ui.winHull.textContent = `${this.integrity}/${MAX_INTEGRITY}`;
+      this.ui.winRank.textContent = rank;
+
+      this._syncHUD();
+      this._setState(STATE.VICTORY);
+    }
+
     _bindUI() {
+      // MENU
       this.ui.btnStart.addEventListener("click", () => {
         this.sound.unlock();
-        this.started = true;
-        this.ui.overlayIntro.hidden = true;
-        this._showToast("Find the missing brass gear & balance the hold", "#e7c375");
+        this._initState();
+        this._syncHUD();
+        this._setState(STATE.PLAYING);
+        this._showToast("Fit the missing brass gear & balance the hold", "#e7c375");
+      });
+      this.ui.btnTutorial.addEventListener("click", () => {
+        this.sound.unlock();
+        this._openTutorial(STATE.MENU);
       });
 
+      // TUTORIAL
+      this.ui.btnTutPrev.addEventListener("click", () => {
+        if (this.tutorialStep > 0) {
+          this.tutorialStep -= 1;
+          this._renderTutorialStep();
+        }
+      });
+      this.ui.btnTutNext.addEventListener("click", () => {
+        if (this.tutorialStep < TUTORIAL_STEPS.length - 1) {
+          this.tutorialStep += 1;
+          this._renderTutorialStep();
+        } else {
+          this.sound.unlock();
+          if (this.tutorialReturnState === STATE.PLAYING) {
+            this._setState(STATE.PLAYING);
+          } else {
+            this.resetRoom();
+          }
+        }
+      });
+      this.ui.btnTutSkip.addEventListener("click", () => {
+        this.sound.unlock();
+        if (this.tutorialReturnState === STATE.PLAYING) {
+          this._setState(STATE.PLAYING);
+        } else {
+          this.resetRoom();
+        }
+      });
+
+      // HUD
+      this.ui.btnMenu.addEventListener("click", () => {
+        this.sound.unlock();
+        this._setState(STATE.MENU);
+      });
+      this.ui.btnHelp.addEventListener("click", () => {
+        this.sound.unlock();
+        const returnTo = this.state === STATE.PLAYING ? STATE.PLAYING : STATE.MENU;
+        this._openTutorial(returnTo);
+      });
       this.ui.btnReset.addEventListener("click", () => this.resetRoom());
+
+      // VICTORY
       this.ui.btnPlayAgain.addEventListener("click", () => this.resetRoom());
       this.ui.btnAdmire.addEventListener("click", () => {
-        this.ui.overlayWin.hidden = true;
+        this.admiringVictory = true;
+        this.ui.overlayVictory.hidden = true;
       });
+      this.ui.btnWinMenu.addEventListener("click", () => this._setState(STATE.MENU));
 
+      // DEFEAT
+      this.ui.btnDefRestart.addEventListener("click", () => this.resetRoom());
+      this.ui.btnDefTut.addEventListener("click", () => this._openTutorial(STATE.DEFEAT));
+      this.ui.btnDefMenu.addEventListener("click", () => this._setState(STATE.MENU));
+
+      // AUDIO & DEBUG
       this.ui.btnMute.addEventListener("click", () => {
         this.sound.unlock();
         const muted = this.sound.toggleMute();
@@ -226,7 +446,7 @@
           return;
         }
 
-        if (this.started && !this.ui.overlayWin.hidden) {
+        if (this.state !== STATE.PLAYING) {
           this.hover = null;
           this.canvas.style.cursor = "default";
           return;
@@ -241,7 +461,7 @@
 
       this.canvas.addEventListener("pointerdown", (e) => {
         this.sound.unlock();
-        if (!this.started || !this.ui.overlayWin.hidden) return;
+        if (this.state !== STATE.PLAYING) return;
         const pt = this.engine.screenToWorld(e.clientX, e.clientY);
         const hit = this._hitTest(pt.x, pt.y);
         if (!hit) return;
@@ -327,7 +547,7 @@
 
       // Mouse wheel rotates hovered (or currently selected) valve, gear, or door handwheel
       this.canvas.addEventListener("wheel", (e) => {
-        if (!this.started || !this.ui.overlayWin.hidden) return;
+        if (this.state !== STATE.PLAYING) return;
         const pt = this.engine.screenToWorld(e.clientX, e.clientY);
         const hit = this._hitTest(pt.x, pt.y);
         const targetId = (hit && hit.id) || this.selectedId;
@@ -565,18 +785,39 @@
         this.ui.btnDebug.setAttribute("aria-pressed", String(on));
         return;
       }
-      if (!this.started) {
-        if (code === "Enter" || code === "Space") {
-          this.started = true;
-          this.ui.overlayIntro.hidden = true;
-          this._showToast("Use Arrows/Tab to select · Q/E to rotate · Space/Enter to activate", "#e7c375");
+      if (code === "KeyH") {
+        if (this.state === STATE.TUTORIAL) {
+          this._setState(this.tutorialReturnState === STATE.PLAYING ? STATE.PLAYING : STATE.MENU);
+        } else if (this.state === STATE.PLAYING || this.state === STATE.MENU || this.state === STATE.DEFEAT) {
+          this._openTutorial(this.state);
         }
         return;
       }
-      if (!this.ui.overlayWin.hidden) {
+      if (this.state === STATE.MENU) {
         if (code === "Enter" || code === "Space") {
           this.resetRoom();
         }
+        return;
+      }
+      if (this.state === STATE.TUTORIAL) {
+        if (code === "Escape") {
+          this._setState(this.tutorialReturnState === STATE.PLAYING ? STATE.PLAYING : STATE.MENU);
+        } else if (code === "ArrowRight" || code === "Enter" || code === "Space") {
+          this.ui.btnTutNext.click();
+        } else if (code === "ArrowLeft") {
+          this.ui.btnTutPrev.click();
+        }
+        return;
+      }
+      if (this.state === STATE.VICTORY || this.state === STATE.DEFEAT) {
+        if (code === "Enter" || code === "Space") {
+          this.resetRoom();
+        } else if (code === "Escape") {
+          this._setState(STATE.MENU);
+        }
+        return;
+      }
+      if (this.state !== STATE.PLAYING) {
         return;
       }
 
@@ -627,12 +868,8 @@
 
     resetRoom() {
       this.sound.unlock();
-      this._initState();
-      this.started = true;
-      this.ui.overlayIntro.hidden = true;
-      this.ui.overlayWin.hidden = true;
-      this._syncHUD();
-      this._showToast("Puzzle chamber reset", "#9fdce2");
+      this.restartTimer = RESTART_DURATION;
+      this._setState(STATE.RESTART);
     }
 
     _showToast(text, color = "#e7c375") {
@@ -942,14 +1179,69 @@
       setChip(this.ui.chipPressure, this._isPressureValid(), `${psi} PSI`);
       setChip(this.ui.chipTrays, trays === 3 && this.doorClosed, `Trays ${trays}/3`);
       setChip(this.ui.chipCycle, this.sterilized, this.sterilized ? "Complete" : this.cycling ? "Cycling" : "Cycle");
+
+      // Countdown timer formatting & urgency styling
+      const sec = Math.max(0, Math.ceil(this.timeLeft));
+      const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+      const ss = String(sec % 60).padStart(2, "0");
+      this.ui.timer.textContent = `${mm}:${ss}`;
+      this.ui.timerWrap.classList.toggle("warn", sec <= 45 && sec > 15);
+      this.ui.timerWrap.classList.toggle("danger", sec <= 15);
+
+      // Hull integrity pips
+      const pips = this.ui.integrity.querySelectorAll(".pip");
+      pips.forEach((p, idx) => p.classList.toggle("lost", idx >= this.integrity));
+      this.ui.integrity.setAttribute("aria-label", `${this.integrity} of ${MAX_INTEGRITY} boiler integrity`);
+      this.ui.integrityWrap.classList.toggle("danger", this.integrity <= 1 || this._computeTargetPsi() > DANGER_PSI);
     }
 
     update(dt) {
       this.time += dt;
       this.env.update(dt);
 
-      if (this.started && !this.won) {
+      // Explicit RESTART transition state
+      if (this.state === STATE.RESTART) {
+        this.restartTimer -= dt;
+        if (this.restartTimer <= 0) {
+          this._initState();
+          this._syncHUD();
+          this._setState(STATE.PLAYING);
+          this._showToast("Chamber reset — seals ready!", "#9fdce2");
+        }
+        return;
+      }
+
+      if (this.state === STATE.PLAYING) {
         this.elapsed += dt;
+        if (!this.sterilized) {
+          this.timeLeft = Math.max(0, this.timeLeft - dt);
+          if (this.timeLeft <= 0) {
+            this._triggerDefeat("Time expired — rising seawater flooded the hold.");
+            return;
+          }
+
+          // Sustained boiler overpressure (> 80 PSI) cracks hull integrity rivets
+          if (this._computeTargetPsi() > DANGER_PSI && !this.cycling) {
+            this.overpressureTimer += dt;
+            if (this.overpressureTimer >= OVERPRESSURE_STRIKE_SEC) {
+              this.overpressureTimer = 0;
+              this.integrity = Math.max(0, this.integrity - 1);
+              this.shakeTime = 0.28;
+              this.shakePower = 7;
+              this._emitSteam(566, 224, 20, 0, -1.2);
+              this.sound.errorBuzz();
+              if (this.integrity <= 0) {
+                this._triggerDefeat("Boiler ruptured from critical overpressure (> 80 PSI).");
+                return;
+              }
+              this._showToast(`Hull rupture! ${this.integrity}/${MAX_INTEGRITY} left — open Valve C!`, "#f27a66");
+            }
+          } else {
+            this.overpressureTimer = Math.max(0, this.overpressureTimer - dt * 1.6);
+          }
+
+          this._syncHUD();
+        }
       }
 
       if (this.shakeTime > 0) {
@@ -1046,20 +1338,7 @@
         this.shakePower = 2.0;
 
         if (this.cycleProgress >= 1) {
-          this.cycling = false;
-          this.cycleProgress = 1;
-          this.sterilized = true;
-          this.won = true;
-          this.doorClosed = false;
-          for (const t of this.trays) t.sterile = true;
-          this.sound.victory();
-          this._emitSparkles(456, 344, "#72f5c0", 30);
-          this._emitSteam(456, 250, 26, 0, -1.2);
-          this._syncHUD();
-
-          this.ui.winTime.textContent = `${this.elapsed.toFixed(1)}s`;
-          this.ui.winMoves.textContent = String(this.moves);
-          this.ui.overlayWin.hidden = false;
+          this._triggerVictory();
         }
       }
 
@@ -2042,7 +2321,7 @@
     }
 
     _renderSelectionReticle(ctx) {
-      if (!this.started || !this.ui.overlayWin.hidden || !this.selectedId) return;
+      if (this.state !== STATE.PLAYING || !this.selectedId) return;
       if (this.drag && this.drag.moved) return;
 
       const items = this._getSelectableItems();
@@ -2093,10 +2372,10 @@
     }
 
     _renderHoverTooltip(ctx) {
-      if (!this.started || (this.drag && this.drag.moved)) return;
+      if (this.state !== STATE.PLAYING || (this.drag && this.drag.moved)) return;
 
       let tip = this.hover;
-      if (!tip && this.inputMode === "keyboard" && this.selectedId && this.ui.overlayWin.hidden) {
+      if (!tip && this.inputMode === "keyboard" && this.selectedId) {
         const sel = this._getSelectableItems().find((x) => x.id === this.selectedId);
         if (sel) {
           tip = { id: sel.id, label: sel.label, x: sel.x, y: sel.y - sel.r - 18 };

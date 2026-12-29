@@ -20,7 +20,21 @@
       </div>
 
       <div class="hud-group hud-right">
-        <button class="icon-btn" id="btn-reset" type="button" title="Reset room (R)">RESET</button>
+        <div class="status-pill" id="hud-timer-wrap" title="Time remaining before chamber floods">
+          <span class="pill-label">Timer</span>
+          <span class="pill-value" id="hud-timer">03:00</span>
+        </div>
+        <div class="status-pill" id="hud-integrity-wrap" title="Boiler integrity (overpressure > 80 PSI drains rivets)">
+          <span class="pill-label">Hull</span>
+          <span class="integrity-pips" id="hud-integrity" aria-label="3 of 3 boiler integrity">
+            <span class="pip"></span>
+            <span class="pip"></span>
+            <span class="pip"></span>
+          </span>
+        </div>
+        <button class="icon-btn" id="btn-menu" type="button" title="Return to menu">MENU</button>
+        <button class="icon-btn" id="btn-help" type="button" title="Open tutorial (H)">HELP</button>
+        <button class="icon-btn" id="btn-reset" type="button" title="Restart chamber (R)">RESET</button>
         <button class="icon-btn" id="btn-debug" type="button" title="Toggle debug metrics (F3)" aria-pressed="false">FPS</button>
         <button class="icon-btn" id="btn-mute" type="button" title="Toggle sound (M)" aria-pressed="false">SFX</button>
       </div>
@@ -33,21 +47,46 @@
       <span><kbd>Drag</kbd> Gear · Trays · Shot</span>
     </div>
 
-    <section class="overlay" id="overlay-intro" aria-label="Puzzle room introduction">
+    <!-- STATE: MENU -->
+    <section class="overlay" id="overlay-menu" aria-label="Main menu">
       <div class="panel">
         <p class="eyebrow">Single-Screen Puzzle Room</p>
         <h1>Galleon Autoclave</h1>
         <p class="subtitle">
-          Restore the flooded ship's sterilization hold. Fit the missing brass gear, balance the cannon ballast to <strong>120 kg</strong>, tune the steam valves to <strong>65–75 PSI</strong>, load all 3 sealed trays, and fire the autoclave cycle.
+          Restore the flooded ship's sterilization hold before time runs out or boiler pressure ruptures the hull.
         </p>
-        <button class="primary-btn" id="btn-start" type="button">Enter Hold</button>
+        <div class="btn-row">
+          <button class="primary-btn" id="btn-start" type="button">Enter Hold</button>
+          <button class="secondary-btn" id="btn-tutorial" type="button">Tutorial</button>
+        </div>
       </div>
     </section>
 
-    <section class="overlay" id="overlay-win" aria-label="Puzzle solved" hidden>
+    <!-- STATE: TUTORIAL -->
+    <section class="overlay" id="overlay-tutorial" aria-label="How to play tutorial" hidden>
+      <div class="panel panel-tutorial">
+        <p class="eyebrow" id="tut-step-label">Step 1 of 4</p>
+        <h2 id="tut-title">Fit the Brass Gear</h2>
+        <p class="subtitle" id="tut-body"></p>
+        <div class="tut-dots" id="tut-dots" aria-hidden="true">
+          <span class="tut-dot active"></span>
+          <span class="tut-dot"></span>
+          <span class="tut-dot"></span>
+          <span class="tut-dot"></span>
+        </div>
+        <div class="btn-row">
+          <button class="secondary-btn" id="btn-tut-prev" type="button">Prev</button>
+          <button class="primary-btn" id="btn-tut-next" type="button">Next</button>
+          <button class="secondary-btn" id="btn-tut-skip" type="button">Skip</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATE: VICTORY -->
+    <section class="overlay" id="overlay-victory" aria-label="Victory" hidden>
       <div class="panel panel-compact">
-        <p class="eyebrow accent-aqua">Sterilization Complete</p>
-        <h2>Chamber Unlocked</h2>
+        <p class="eyebrow accent-emerald">Sterilization Complete</p>
+        <h2>Victory</h2>
         <div class="summary-grid">
           <div class="summary-item">
             <span class="stat-label">Time</span>
@@ -57,11 +96,60 @@
             <span class="stat-label">Actions</span>
             <span class="summary-value accent-gold" id="win-moves">0</span>
           </div>
+          <div class="summary-item">
+            <span class="stat-label">Hull Left</span>
+            <span class="summary-value accent-emerald" id="win-hull">3/3</span>
+          </div>
+          <div class="summary-item">
+            <span class="stat-label">Rating</span>
+            <span class="summary-value accent-gold" id="win-rank">S</span>
+          </div>
         </div>
         <div class="btn-row">
-          <button class="primary-btn" id="btn-play-again" type="button">Play Again</button>
-          <button class="secondary-btn" id="btn-admire" type="button">Admire Room</button>
+          <button class="primary-btn" id="btn-play-again" type="button">Restart</button>
+          <button class="secondary-btn" id="btn-admire" type="button">Admire</button>
+          <button class="secondary-btn" id="btn-win-menu" type="button">Menu</button>
         </div>
+      </div>
+    </section>
+
+    <!-- STATE: DEFEAT -->
+    <section class="overlay" id="overlay-defeat" aria-label="Defeat" hidden>
+      <div class="panel panel-compact">
+        <p class="eyebrow accent-coral">Hold Compromised</p>
+        <h2>Defeat</h2>
+        <p class="subtitle defeat-reason" id="defeat-reason">Time expired — the chamber flooded.</p>
+        <div class="summary-grid">
+          <div class="summary-item">
+            <span class="stat-label">Gears</span>
+            <span class="summary-value" id="def-gears">Missing</span>
+          </div>
+          <div class="summary-item">
+            <span class="stat-label">Ballast</span>
+            <span class="summary-value" id="def-ballast">0kg</span>
+          </div>
+          <div class="summary-item">
+            <span class="stat-label">Trays</span>
+            <span class="summary-value" id="def-trays">0/3</span>
+          </div>
+          <div class="summary-item">
+            <span class="stat-label">Time</span>
+            <span class="summary-value" id="def-time">0s</span>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="primary-btn" id="btn-def-restart" type="button">Restart</button>
+          <button class="secondary-btn" id="btn-def-tut" type="button">Tutorial</button>
+          <button class="secondary-btn" id="btn-def-menu" type="button">Menu</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATE: RESTART -->
+    <section class="overlay overlay-restart" id="overlay-restart" aria-label="Restarting chamber" hidden>
+      <div class="panel panel-mini">
+        <p class="eyebrow">Resetting Seals</p>
+        <h2>Restarting...</h2>
       </div>
     </section>
   </main>
