@@ -255,12 +255,15 @@
         { id: 2, name: "Deep-Sea Vial", rackX: 500, rackY: 472, slotX: 502, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.17, animX: 500, animY: 472, sealColor: "#3cb8a6" }
       ];
 
-      // 5. Cannon Ballast (3 iron cannonballs, need 2 loaded for 120kg balance)
+      // 5. Cannon Ballast (3 iron cannonballs, need 2 loaded for 120kg + carriage CENTERED to level deck)
       this.cannonBalls = [
         { id: 0, rackX: 682, rackY: 476, slingOffsetX: -24, loaded: false, x: 682, y: 476 },
         { id: 1, rackX: 744, rackY: 476, slingOffsetX: 0, loaded: false, x: 744, y: 476 },
         { id: 2, rackX: 806, rackY: 476, slingOffsetX: 24, loaded: false, x: 806, y: 476 }
       ];
+      this.cannonShift = -1; // -1 = PORT, 0 = CENTER (level!), +1 = STARBOARD
+      this.cannonShiftX = -26;
+      this.deckTilt = -0.04; // whole-deck tilt in radians around (WORLD_W/2, WORLD_H/2)
       this.cannonDrop = 0; // animated vertical drop offset along iron guide track
       this.scaleTilt = -0.35; // -left heavy, 0 level, +right heavy
 
@@ -438,8 +441,19 @@
       return this.cannonBalls.reduce((sum, b) => sum + (b.loaded ? 1 : 0), 0);
     }
 
+    _toDeckCoords(px, py) {
+      // Inverse-rotate screen-world coordinates by live deckTilt so clicks stay 100% accurate
+      const cx = WORLD_W / 2;
+      const cy = WORLD_H / 2;
+      const dx = px - cx;
+      const dy = py - cy;
+      const c = Math.cos(-this.deckTilt);
+      const s = Math.sin(-this.deckTilt);
+      return { x: cx + dx * c - dy * s, y: cy + dx * s + dy * c };
+    }
+
     _isBallastValid() {
-      return this._loadedBallastCount() === TARGET_BALLAST;
+      return this._loadedBallastCount() === TARGET_BALLAST && this.cannonShift === 0;
     }
 
     _alignedRingCount() {
@@ -651,7 +665,8 @@
       });
 
       this.canvas.addEventListener("pointermove", (e) => {
-        const pt = this.engine.screenToWorld(e.clientX, e.clientY);
+        const raw = this.engine.screenToWorld(e.clientX, e.clientY);
+        const pt = this._toDeckCoords(raw.x, raw.y);
         this.cursorWorld.x = pt.x;
         this.cursorWorld.y = pt.y;
 
@@ -681,7 +696,8 @@
       this.canvas.addEventListener("pointerdown", (e) => {
         this.sound.unlock();
         if (this.state !== STATE.PLAYING) return;
-        const pt = this.engine.screenToWorld(e.clientX, e.clientY);
+        const raw = this.engine.screenToWorld(e.clientX, e.clientY);
+        const pt = this._toDeckCoords(raw.x, raw.y);
         const hit = this._hitTest(pt.x, pt.y);
         if (!hit) return;
 
@@ -767,7 +783,8 @@
       // Mouse wheel rotates hovered (or currently selected) valve, gear, or door handwheel
       this.canvas.addEventListener("wheel", (e) => {
         if (this.state !== STATE.PLAYING) return;
-        const pt = this.engine.screenToWorld(e.clientX, e.clientY);
+        const raw = this.engine.screenToWorld(e.clientX, e.clientY);
+        const pt = this._toDeckCoords(raw.x, raw.y);
         const hit = this._hitTest(pt.x, pt.y);
         const targetId = (hit && hit.id) || this.selectedId;
         if (targetId && this._isRotatable(targetId)) {
@@ -784,6 +801,7 @@
       return (
         id.startsWith("valve") ||
         id === "rigWinch" ||
+        id === "cannonCarriage" ||
         id === "outerRing" ||
         id === "innerRing" ||
         id === "gearTrain" ||
@@ -922,6 +940,15 @@
         }
       }
 
+      const shiftTxt = this.cannonShift === 0 ? "CENTER" : this.cannonShift < 0 ? "PORT" : "STBD";
+      items.push({
+        id: "cannonCarriage",
+        x: 776 + this.cannonShiftX,
+        y: 336 + this.cannonDrop,
+        r: 44,
+        label: `Cannon Carriage: ${shiftTxt}  (Click/Q/E/Wheel to shift along deck)`
+      });
+
       for (const b of this.cannonBalls) {
         items.push({
           id: `ball_${b.id}`,
@@ -1003,6 +1030,27 @@
         } else {
           this._showToast(`Valves set: ${eqPsi} PSI target (${eqPsi > this.currentPsi ? "rising" : "falling"})`, "#82dce8");
         }
+        this._syncHUD();
+        return;
+      }
+
+      if (id === "cannonCarriage") {
+        const next = this.cannonShift + dir;
+        if (next > 1) this.cannonShift = -1;
+        else if (next < -1) this.cannonShift = 1;
+        else this.cannonShift = next;
+        this.moves += 1;
+        this.sound.cannonThud(this.cannonShift === 0);
+        this.shakeTime = 0.16;
+        this.shakePower = 4.5;
+        this._emitSteam(776 + this.cannonShiftX, 358 + this.cannonDrop, 8, -dir * 0.5, -0.6);
+        const posName = this.cannonShift === 0 ? "CENTER" : this.cannonShift < 0 ? "PORT (Left)" : "STARBOARD (Right)";
+        this._showToast(
+          this.cannonShift === 0 && this._loadedBallastCount() === TARGET_BALLAST
+            ? "Deck LEVEL! Ballast balanced at 120 kg CENTER!"
+            : `Cannon rolled ${posName}`,
+          this.cannonShift === 0 ? "#6be8b8" : "#ffd278"
+        );
         this._syncHUD();
         return;
       }
@@ -1401,6 +1449,19 @@
         }
       }
 
+      // 7b. Shifting Cannon Carriage on iron deck rail
+      const canX = 776 + this.cannonShiftX;
+      const canY = 336 + this.cannonDrop;
+      if (pointInRect(px, py, canX - 58, canY - 26, 116, 62)) {
+        const shiftTxt = this.cannonShift === 0 ? "CENTER" : this.cannonShift < 0 ? "PORT" : "STBD";
+        return {
+          id: "cannonCarriage",
+          label: `Cannon Carriage: ${shiftTxt}  (Click/Wheel/Q/E to shift ballast)`,
+          x: canX,
+          y: canY - 40
+        };
+      }
+
       // 8. Cannonballs (on shot rack OR inside ballast sling)
       for (const b of this.cannonBalls) {
         if (distToCircle(px, py, b.x, b.y, 24)) {
@@ -1421,6 +1482,11 @@
     _interact(id) {
       if (id.startsWith("valve")) {
         this._rotate(id, 1);
+        return;
+      }
+
+      if (id === "cannonCarriage") {
+        this._rotate("cannonCarriage", 1);
         return;
       }
 
@@ -1597,7 +1663,8 @@
       setChip(this.ui.chipGears, this.gearInstalled, this.gearInstalled ? "Gears OK" : "Gears");
       const rigLabel = this.rigTension === 0 ? "Rig OK" : this.rigTension < 0 ? "Rig SLACK" : "Rig STRAIN";
       setChip(this.ui.chipRig, this.rigTension === 0, rigLabel);
-      setChip(this.ui.chipBallast, this._isBallastValid(), `Ballast ${balls * 60}kg`);
+      const shiftTag = this.cannonShift === 0 ? "CTR" : this.cannonShift < 0 ? "PORT" : "STBD";
+      setChip(this.ui.chipBallast, this._isBallastValid(), `Ballast ${balls * 60}kg · ${shiftTag}`);
       const psiVal = Math.round(this.currentPsi);
       const trend = this.psiRate > 1.2 ? "▲" : this.psiRate < -1.2 ? "▼" : "●";
       const zone = psiVal > TARGET_PSI_MAX ? "danger" : psiVal >= TARGET_PSI_MIN ? "safe" : "low";
@@ -1784,11 +1851,22 @@
         }
       }
 
-      // Smooth cannon ballast drop & balance scale tilt
+      // Smooth cannon horizontal shift, ballast drop, live deck tilt & balance scale
       const bCount = this._loadedBallastCount();
+      const targetShiftX = this.cannonShift * 26;
+      this.cannonShiftX = lerp(this.cannonShiftX, targetShiftX, Math.min(1, dt * 6));
       const targetDrop = bCount * 16;
       this.cannonDrop = lerp(this.cannonDrop, targetDrop, Math.min(1, dt * 6));
-      const targetTilt = (bCount - TARGET_BALLAST) * 0.22;
+
+      const balancedNow = this._isBallastValid();
+      const swell = balancedNow ? 0 : Math.sin(this.time * 0.85) * 0.0045;
+      const targetDeckTilt = clamp(
+        (bCount - TARGET_BALLAST) * 0.016 + this.cannonShift * 0.014 + swell,
+        -0.052,
+        0.052
+      );
+      this.deckTilt = lerp(this.deckTilt, targetDeckTilt, Math.min(1, dt * 4.2));
+      const targetTilt = clamp(targetDeckTilt * 7.5, -0.45, 0.45);
       this.scaleTilt = lerp(this.scaleTilt, targetTilt, Math.min(1, dt * 5));
 
       for (const b of this.cannonBalls) {
@@ -1796,7 +1874,7 @@
           b.x = this.drag.x;
           b.y = this.drag.y;
         } else {
-          const tx = b.loaded ? 776 + b.slingOffsetX : b.rackX;
+          const tx = b.loaded ? 776 + this.cannonShiftX + b.slingOffsetX : b.rackX;
           const ty = b.loaded ? 391 + this.cannonDrop : b.rackY;
           b.x = lerp(b.x, tx, Math.min(1, dt * 10));
           b.y = lerp(b.y, ty, Math.min(1, dt * 10));
@@ -1804,7 +1882,7 @@
       }
 
       // Overpressure steam vent warning
-      if (targetPsi > TARGET_PSI_MAX && Math.random() < dt * 8) {
+      if (this.currentPsi > TARGET_PSI_MAX && Math.random() < dt * 8) {
         this._emitSteam(568, 224, 1, 0, -1);
       }
 
@@ -1864,6 +1942,12 @@
         ctx.translate((Math.random() - 0.5) * m * 2, (Math.random() - 0.5) * m * 2);
       }
 
+      // Apply live physical deck tilt driven by shifting cannon ballast!
+      ctx.save();
+      ctx.translate(WORLD_W / 2, WORLD_H / 2);
+      ctx.rotate(this.deckTilt);
+      ctx.translate(-WORLD_W / 2, -WORLD_H / 2);
+
       // 1. Sunken galleon wooden interior & underwater lighting
       this.env.renderInterior(ctx);
 
@@ -1881,9 +1965,12 @@
       // 3. Foreground depth vignette
       this.env.renderForeground(ctx);
 
-      // 4. Diegetic drag drop-zone cue, keyboard/mouse selection reticle, tooltip & toast
+      // 4. Diegetic drag drop-zone cue & selection reticle move with the tilted deck
       this._renderDropZones(ctx);
       this._renderSelectionReticle(ctx);
+      ctx.restore();
+
+      // Gravity-upright tooltips & floating feedback toast
       this._renderHoverTooltip(ctx);
       this._renderToast(ctx);
 
@@ -3145,22 +3232,43 @@
       ctx.fill();
       ctx.restore();
 
+      // Live tilt degrees & spirit bubble on Brass Balance Beam Scale
+      const deg = (this.deckTilt * 180) / Math.PI;
+      const degTxt = Math.abs(deg) < 0.25 ? "LEVEL 0.0°" : `${deg < 0 ? "PORT" : "STBD"} ${Math.abs(deg).toFixed(1)}°`;
       ctx.fillStyle = balanced ? "#68f0b8" : loadedCount > TARGET_BALLAST ? "#ff7d6b" : "#f0d48c";
       ctx.font = "700 9.5px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(
-        balanced ? "120 / 120 kg LEVEL" : `${loadedCount * 60} / 120 kg`,
+        balanced ? `120kg · ${degTxt}` : `${loadedCount * 60}/120kg · ${degTxt}`,
         0,
         -12
       );
       ctx.fillStyle = "#b7c8ca";
       ctx.font = "600 8px Inter, system-ui, sans-serif";
-      ctx.fillText("BALLAST TRIM", 0, 17);
+      ctx.fillText("DECK BALANCE", 0, 17);
       ctx.restore();
 
-      // 4. Submerged Cast-Iron Naval Cannon on Wheeled Oak Carriage (shifts vertically with ballast!)
+      // Horizontal rolling iron track behind cannon carriage
+      ctx.strokeStyle = "#483a2e";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(698, 376 + drop);
+      ctx.lineTo(854, 376 + drop);
+      ctx.stroke();
+
+      // 4. Submerged Cast-Iron Naval Cannon on Wheeled Oak Carriage (shifts BOTH vertically & horizontally!)
+      const canX = 776 + this.cannonShiftX;
+      const canHovered = this.hover && this.hover.id === "cannonCarriage";
       ctx.save();
-      ctx.translate(776, 336 + drop);
+      ctx.translate(canX, 336 + drop);
+
+      if (canHovered) {
+        ctx.strokeStyle = "rgba(255, 232, 138, 0.85)";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(-72, -28, 144, 102, 12);
+        ctx.stroke();
+      }
 
       // Heavy cast-iron naval cannon barrel pointing left
       const barGrad = ctx.createLinearGradient(0, -24, 0, 24);
@@ -3323,7 +3431,7 @@
         const ball = this.cannonBalls[idx];
         if (ball && !ball.loaded) {
           ctx.beginPath();
-          ctx.roundRect(726, 370 + this.cannonDrop, 100, 46, 12);
+          ctx.roundRect(726 + this.cannonShiftX, 370 + this.cannonDrop, 100, 46, 12);
           ctx.fill();
           ctx.stroke();
         } else if (ball && ball.loaded) {
