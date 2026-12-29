@@ -167,6 +167,7 @@
       };
 
       this.state = STATE.MENU;
+      this.roomMode = "main"; // "main" | "tutorial"
       this.tutorialStep = 0;
       this.tutorialReturnState = STATE.MENU;
       this.restartTimer = 0;
@@ -228,28 +229,36 @@
       this.engine.start();
     }
 
-    _initState() {
+    _initState(mode = this.roomMode) {
+      this.roomMode = mode === "tutorial" ? "tutorial" : "main";
+      const isTut = this.roomMode === "tutorial";
+
       this.elapsed = 0;
-      this.timeLeft = TIME_LIMIT;
+      this.timeLeft = isTut ? 999 : TIME_LIMIT;
       this.integrity = MAX_INTEGRITY;
       this.overpressureTimer = 0;
       this.moves = 0;
       this.admiringVictory = false;
       this.defeatReason = "";
 
-      // 1. Steam Valves (3-position rotary dials: 0, 1, 2)
-      this.valves = [
-        { id: "valveA", label: "Valve A (Intake)", x: 232, y: 184, r: 26, state: 0, values: [0, 20, 40], angle: 0, targetAngle: 0, color: "#b64234" },
-        { id: "valveB", label: "Valve B (Boiler)", x: 392, y: 184, r: 26, state: 1, values: [0, 15, 35], angle: Math.PI * 0.66, targetAngle: Math.PI * 0.66, color: "#b66828" },
-        { id: "valveC", label: "Valve C (Relief)", x: 552, y: 184, r: 26, state: 0, values: [0, -15, -30], angle: 0, targetAngle: 0, color: "#347284" }
-      ];
+      // 1. Steam Valves (Tutorial uses 2 simplified basic valves; Main uses 3 full valves)
+      this.valves = isTut
+        ? [
+            { id: "valveA", label: "Intake Valve", x: 368, y: 184, r: 28, state: 0, values: [0, 25, 40], angle: 0, targetAngle: 0, color: "#b64234" },
+            { id: "valveB", label: "Steam Valve", x: 544, y: 184, r: 28, state: 0, values: [0, 15, 30], angle: 0, targetAngle: 0, color: "#b66828" }
+          ]
+        : [
+            { id: "valveA", label: "Valve A (Intake)", x: 232, y: 184, r: 26, state: 0, values: [0, 20, 40], angle: 0, targetAngle: 0, color: "#b64234" },
+            { id: "valveB", label: "Valve B (Boiler)", x: 392, y: 184, r: 26, state: 1, values: [0, 15, 35], angle: Math.PI * 0.66, targetAngle: Math.PI * 0.66, color: "#b66828" },
+            { id: "valveC", label: "Valve C (Relief)", x: 552, y: 184, r: 26, state: 0, values: [0, -15, -30], angle: 0, targetAngle: 0, color: "#347284" }
+          ];
       this.currentPsi = this._computeTargetPsi();
       this.displayPsi = this.currentPsi;
       this.psiRate = 0; // live PSI/sec change rate for trend indicator
       this.cyclePhase = "IDLE"; // "IDLE" | "HEAT" | "HOLD" | "VENT"
 
-      // 2. Brass Gear Train + Loose Pinion
-      this.gearInstalled = false;
+      // 2. Brass Gear Train + Loose Pinion (pre-installed & hidden in basic Tutorial Room)
+      this.gearInstalled = isTut;
       this.gearAnimating = false;
       this.gearAnimT = 0;
       this.gearAngle = 0;
@@ -281,46 +290,55 @@
       this.sterilized = false;
       this.cycleBtnPulse = 0;
 
-      // 3b. Concentric Rotatable Brass Steam-Channel Rings coupled by an interlocking pinion gear
-      // Starts at (2, 2) -> mathematically solvable in 2 coupled counter-rotating turns -> (0, 0)!
-      this.rings = [
-        { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 73, hitMax: 89 },
-        { id: "innerRing", label: "Inner Steam Ring", radius: 66, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 60, hitMax: 73 }
-      ];
+      // 3b. Concentric Rotatable Brass Steam-Channel Rings (pre-aligned in basic Tutorial Room)
+      this.rings = isTut
+        ? [
+            { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 0, angle: 0, targetAngle: 0, hitMin: 73, hitMax: 89 },
+            { id: "innerRing", label: "Inner Steam Ring", radius: 66, state: 0, angle: 0, targetAngle: 0, hitMin: 60, hitMax: 73 }
+          ]
+        : [
+            { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 73, hitMax: 89 },
+            { id: "innerRing", label: "Inner Steam Ring", radius: 66, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 60, hitMax: 73 }
+          ];
       this.ringsCoupled = true;
       this.pinionAngle = 0;
       this.pinionTargetAngle = 0;
 
-      // 5b. Overhead Nautical Rigging, Pulleys & Tension Winch (controls mechanical alignment key)
-      // -1 = SLACK, 0 = TAUT (aligned!), +1 = STRAIN (over-taut)
-      this.rigTension = -1;
-      this.rigSag = 32;
-      this.rigKeySkew = -0.28;
+      // 5b. Overhead Nautical Rigging, Pulleys & Tension Winch (pre-taut & hidden in basic Tutorial Room)
+      this.rigTension = isTut ? 0 : -1;
+      this.rigSag = isTut ? 2 : 32;
+      this.rigKeySkew = isTut ? 0 : -0.28;
       this.rigSheaveAngle = 0;
       this.rigSheaveTargetAngle = 0;
       this.rigWinchPos = { x: 144, y: 148 };
 
-      this.selectedId = "looseGear";
+      this.selectedId = isTut ? "door" : "looseGear";
       this.drag = null;
 
-      // 4. Sealed Trays (3 specimen trays on deck rack — gradually sterilize inside SAFE 65–75 PSI band)
-      this.trays = [
-        { id: 0, name: "Coral Specimen", rackX: 304, rackY: 472, slotX: 410, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.26, animX: 304, animY: 472, sealColor: "#c8463e" },
-        { id: 1, name: "Clockwork Core", rackX: 402, rackY: 472, slotX: 456, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.21, animX: 402, animY: 472, sealColor: "#d69a38" },
-        { id: 2, name: "Deep-Sea Vial", rackX: 500, rackY: 472, slotX: 502, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.17, animX: 500, animY: 472, sealColor: "#3cb8a6" }
-      ];
+      // 4. Sealed Trays (Tutorial has 1 single tray; Main has 3 specimen trays)
+      this.trays = isTut
+        ? [
+            { id: 0, name: "Training Vial", rackX: 456, rackY: 472, slotX: 456, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.34, animX: 456, animY: 472, sealColor: "#3cb8a6" }
+          ]
+        : [
+            { id: 0, name: "Coral Specimen", rackX: 304, rackY: 472, slotX: 410, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.26, animX: 304, animY: 472, sealColor: "#c8463e" },
+            { id: 1, name: "Clockwork Core", rackX: 402, rackY: 472, slotX: 456, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.21, animX: 402, animY: 472, sealColor: "#d69a38" },
+            { id: 2, name: "Deep-Sea Vial", rackX: 500, rackY: 472, slotX: 502, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.17, animX: 500, animY: 472, sealColor: "#3cb8a6" }
+          ];
 
-      // 5. Cannon Ballast (3 iron cannonballs, need 2 loaded for 120kg + carriage CENTERED to level deck)
-      this.cannonBalls = [
-        { id: 0, rackX: 682, rackY: 476, slingOffsetX: -24, loaded: false, x: 682, y: 476 },
-        { id: 1, rackX: 744, rackY: 476, slingOffsetX: 0, loaded: false, x: 744, y: 476 },
-        { id: 2, rackX: 806, rackY: 476, slingOffsetX: 24, loaded: false, x: 806, y: 476 }
-      ];
-      this.cannonShift = -1; // -1 = PORT, 0 = CENTER (level!), +1 = STARBOARD
-      this.cannonShiftX = -26;
-      this.deckTilt = -0.04; // whole-deck tilt in radians around (WORLD_W/2, WORLD_H/2)
-      this.cannonDrop = 0; // animated vertical drop offset along iron guide track
-      this.scaleTilt = -0.35; // -left heavy, 0 level, +right heavy
+      // 5. Cannon Ballast (pre-balanced & hidden in basic Tutorial Room)
+      this.cannonBalls = isTut
+        ? []
+        : [
+            { id: 0, rackX: 682, rackY: 476, slingOffsetX: -24, loaded: false, x: 682, y: 476 },
+            { id: 1, rackX: 744, rackY: 476, slingOffsetX: 0, loaded: false, x: 744, y: 476 },
+            { id: 2, rackX: 806, rackY: 476, slingOffsetX: 24, loaded: false, x: 806, y: 476 }
+          ];
+      this.cannonShift = isTut ? 0 : -1;
+      this.cannonShiftX = isTut ? 0 : -26;
+      this.deckTilt = isTut ? 0 : -0.04;
+      this.cannonDrop = 0;
+      this.scaleTilt = isTut ? 0 : -0.35;
 
       this.steamBursts = [];
       this.sparkles = [];
@@ -332,12 +350,12 @@
       const b = this.valves[1];
       const c = this.valves[2];
       return {
-        intakePsi: a.values[a.state],
-        boilerPsi: b.values[b.state],
-        reliefPsi: c.values[c.state],
-        intakeLevel: a.state,
-        boilerLevel: b.state,
-        reliefLevel: c.state,
+        intakePsi: a ? a.values[a.state] : 0,
+        boilerPsi: b ? b.values[b.state] : 0,
+        reliefPsi: c ? c.values[c.state] : 0,
+        intakeLevel: a ? a.state : 0,
+        boilerLevel: b ? b.state : 0,
+        reliefLevel: c ? c.state : 0,
         totalPsi: this._computeTargetPsi()
       };
     }
@@ -507,6 +525,15 @@
         shapes.push({ id: v.id, group: "valve", type: "circle", x: v.x, y: v.y, r: v.r + 6, solid: true });
       }
 
+      // Skip hidden full-hold stations inside the controlled Tutorial Room
+      const isTut = this.roomMode === "tutorial";
+      if (isTut) {
+        shapes.push({ id: "pressureGauge", group: "machinery", type: "circle", x: 628, y: 282, r: 38, solid: true });
+        shapes.push({ id: "autoclaveBody", group: "machinery", type: "rect", x: 342, y: 256, w: 256, h: 160, solid: true });
+        shapes.push({ id: "trayRack", group: "machinery", type: "rect", x: 386, y: 448, w: 140, h: 52, solid: false });
+        return shapes;
+      }
+
       // 2. GEARS & RINGS (circles & annuli)
       shapes.push({ id: "driveGear", group: "gear", type: "circle", x: 158, y: 326, r: 34, solid: false });
       shapes.push({ id: "outGear", group: "gear", type: "circle", x: 262, y: 326, r: 30, solid: false });
@@ -598,6 +625,7 @@
     }
 
     _isBallastValid() {
+      if (this.roomMode === "tutorial") return true;
       return this._loadedBallastCount() === TARGET_BALLAST && this.cannonShift === 0;
     }
 
@@ -619,7 +647,7 @@
         this._isBallastValid() &&
         this._isPressureValid() &&
         this._areRingsAligned() &&
-        this._loadedTrayCount() === 3 &&
+        this._loadedTrayCount() === this.trays.length &&
         this.doorClosed &&
         !this.cycling &&
         !this.sterilized
@@ -715,7 +743,8 @@
       this.ui.winTime.textContent = `${this.elapsed.toFixed(1)}s`;
       this.ui.winMoves.textContent = String(this.moves);
       this.ui.winHull.textContent = `${this.integrity}/${MAX_INTEGRITY}`;
-      this.ui.winRank.textContent = rank;
+      this.ui.winRank.textContent = this.roomMode === "tutorial" ? "PASS" : rank;
+      this.ui.btnPlayAgain.textContent = this.roomMode === "tutorial" ? "Enter Full Hold" : "Restart";
 
       this._syncHUD();
       this._setState(STATE.VICTORY);
@@ -725,14 +754,17 @@
       // MENU
       this.ui.btnStart.addEventListener("click", () => {
         this.sound.unlock();
-        this._initState();
+        this._initState("main");
         this._syncHUD();
         this._setState(STATE.PLAYING);
         this._showToast("Fit the missing brass gear & balance the hold", "#e7c375");
       });
       this.ui.btnTutorial.addEventListener("click", () => {
         this.sound.unlock();
-        this._openTutorial(STATE.MENU);
+        this._initState("tutorial");
+        this._syncHUD();
+        this._setState(STATE.PLAYING);
+        this._showToast("Tutorial Room — follow the golden prompts!", "#6be8b8");
       });
 
       // TUTORIAL
@@ -777,7 +809,12 @@
       this.ui.btnReset.addEventListener("click", () => this.resetRoom());
 
       // VICTORY
-      this.ui.btnPlayAgain.addEventListener("click", () => this.resetRoom());
+      this.ui.btnPlayAgain.addEventListener("click", () => {
+        if (this.roomMode === "tutorial") {
+          this.roomMode = "main";
+        }
+        this.resetRoom();
+      });
       this.ui.btnAdmire.addEventListener("click", () => {
         this.admiringVictory = true;
         this.ui.overlayVictory.hidden = true;
@@ -976,68 +1013,70 @@
         })
       ];
 
-      if (!this.gearInstalled && !this.gearAnimating) {
+      if (this.roomMode !== "tutorial") {
+        if (!this.gearInstalled && !this.gearAnimating) {
+          items.push({
+            id: "looseGear",
+            x: this.looseGearPos.x,
+            y: this.looseGearPos.y,
+            r: 32,
+            label: "Loose Brass Gear  (Space/Click to fit · Q/E to spin)"
+          });
+          items.push({
+            id: "gearShaft",
+            x: this.gearShaftPos.x,
+            y: this.gearShaftPos.y,
+            r: 30,
+            label: "Empty Gear Shaft — Fit Loose Brass Gear"
+          });
+        } else {
+          items.push({
+            id: "gearTrain",
+            x: 205,
+            y: 326,
+            r: 56,
+            label: "Brass Gear Train  (Q/E/Wheel to manually crank)"
+          });
+        }
+
+        // Selectable handles for Outer & Inner Steam-Channel Rings
         items.push({
-          id: "looseGear",
-          x: this.looseGearPos.x,
-          y: this.looseGearPos.y,
-          r: 32,
-          label: "Loose Brass Gear  (Space/Click to fit · Q/E to spin)"
+          id: "outerRing",
+          x: 456,
+          y: 344 - 79,
+          r: 20,
+          label: this.rings[0].state === 0
+            ? "Outer Steam Ring: ALIGNED  (Q/E/Wheel/Click to turn)"
+            : "Outer Steam Ring: MISALIGNED  (Align notch to top pipe!)"
         });
         items.push({
-          id: "gearShaft",
-          x: this.gearShaftPos.x,
-          y: this.gearShaftPos.y,
-          r: 30,
-          label: "Empty Gear Shaft — Fit Loose Brass Gear"
+          id: "innerRing",
+          x: 456,
+          y: 344 - 66,
+          r: 16,
+          label: this.rings[1].state === 0
+            ? "Inner Steam Ring: ALIGNED  (Q/E/Wheel/Click to turn)"
+            : `Inner Steam Ring: MISALIGNED  (${this.ringsCoupled ? "Coupled — drives Outer Ring!" : "Free"})`
         });
-      } else {
         items.push({
-          id: "gearTrain",
-          x: 205,
-          y: 326,
-          r: 56,
-          label: "Brass Gear Train  (Q/E/Wheel to manually crank)"
+          id: "ringPinion",
+          x: 456 + 52,
+          y: 344 + 52,
+          r: 16,
+          label: this.ringsCoupled
+            ? "Coupling Pinion: ENGAGED (Click to disengage rings)"
+            : "Coupling Pinion: DISENGAGED (Click to couple rings)"
+        });
+
+        const rigStateTxt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
+        items.push({
+          id: "rigWinch",
+          x: this.rigWinchPos.x,
+          y: this.rigWinchPos.y,
+          r: 28,
+          label: `Rigging Winch: ${rigStateTxt}  (Click/Q/E/Wheel to tension rope)`
         });
       }
-
-      // Selectable handles for Outer & Inner Steam-Channel Rings
-      items.push({
-        id: "outerRing",
-        x: 456,
-        y: 344 - 79,
-        r: 20,
-        label: this.rings[0].state === 0
-          ? "Outer Steam Ring: ALIGNED  (Q/E/Wheel/Click to turn)"
-          : "Outer Steam Ring: MISALIGNED  (Align notch to top pipe!)"
-      });
-      items.push({
-        id: "innerRing",
-        x: 456,
-        y: 344 - 66,
-        r: 16,
-        label: this.rings[1].state === 0
-          ? "Inner Steam Ring: ALIGNED  (Q/E/Wheel/Click to turn)"
-          : `Inner Steam Ring: MISALIGNED  (${this.ringsCoupled ? "Coupled — drives Outer Ring!" : "Free"})`
-      });
-      items.push({
-        id: "ringPinion",
-        x: 456 + 52,
-        y: 344 + 52,
-        r: 16,
-        label: this.ringsCoupled
-          ? "Coupling Pinion: ENGAGED (Click to disengage rings)"
-          : "Coupling Pinion: DISENGAGED (Click to couple rings)"
-      });
-
-      const rigStateTxt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
-      items.push({
-        id: "rigWinch",
-        x: this.rigWinchPos.x,
-        y: this.rigWinchPos.y,
-        r: 28,
-        label: `Rigging Winch: ${rigStateTxt}  (Click/Q/E/Wheel to tension rope)`
-      });
 
       const doorX = this.doorOpenAmt >= 0.45 ? 388 : 456;
       const doorY = 344;
@@ -1090,14 +1129,16 @@
         }
       }
 
-      const shiftTxt = this.cannonShift === 0 ? "CENTER" : this.cannonShift < 0 ? "PORT" : "STBD";
-      items.push({
-        id: "cannonCarriage",
-        x: 776 + this.cannonShiftX,
-        y: 336 + this.cannonDrop,
-        r: 44,
-        label: `Cannon Carriage: ${shiftTxt}  (Click/Q/E/Wheel to shift along deck)`
-      });
+      if (this.roomMode !== "tutorial") {
+        const shiftTxt = this.cannonShift === 0 ? "CENTER" : this.cannonShift < 0 ? "PORT" : "STBD";
+        items.push({
+          id: "cannonCarriage",
+          x: 776 + this.cannonShiftX,
+          y: 336 + this.cannonDrop,
+          r: 44,
+          label: `Cannon Carriage: ${shiftTxt}  (Click/Q/E/Wheel to shift along deck)`
+        });
+      }
 
       for (const b of this.cannonBalls) {
         items.push({
@@ -1459,33 +1500,35 @@
     }
 
     _hitTest(px, py) {
-      // 0. Overhead Rigging Tension Winch Pulley
-      if (distToCircle(px, py, this.rigWinchPos.x, this.rigWinchPos.y, 28)) {
-        const txt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
-        return {
-          id: "rigWinch",
-          label: `Rigging Winch: ${txt}  (Click/Wheel/Q/E to tension rope)`,
-          x: this.rigWinchPos.x + 14,
-          y: this.rigWinchPos.y - 38
-        };
-      }
-
-      // 0b. Overhead Rigging Ropes & Pulley Sheaves (capsule & circle interaction bounds)
-      const ropeLines = [
-        [this.rigWinchPos.x, this.rigWinchPos.y - 16, 668, 92],
-        [676, 104, 768, 142],
-        [662, 114, 456, 250]
-      ];
-      for (const [x1, y1, x2, y2] of ropeLines) {
-        const hit = distToSegment(px, py, x1, y1, x2, y2);
-        if (hit.dist <= 10) {
+      if (this.roomMode !== "tutorial") {
+        // 0. Overhead Rigging Tension Winch Pulley
+        if (distToCircle(px, py, this.rigWinchPos.x, this.rigWinchPos.y, 28)) {
           const txt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
           return {
             id: "rigWinch",
-            label: `Rigging Rope: ${txt}  (Click/Wheel to adjust winch tension)`,
-            x: hit.x,
-            y: hit.y - 18
+            label: `Rigging Winch: ${txt}  (Click/Wheel/Q/E to tension rope)`,
+            x: this.rigWinchPos.x + 14,
+            y: this.rigWinchPos.y - 38
           };
+        }
+
+        // 0b. Overhead Rigging Ropes & Pulley Sheaves (capsule & circle interaction bounds)
+        const ropeLines = [
+          [this.rigWinchPos.x, this.rigWinchPos.y - 16, 668, 92],
+          [676, 104, 768, 142],
+          [662, 114, 456, 250]
+        ];
+        for (const [x1, y1, x2, y2] of ropeLines) {
+          const hit = distToSegment(px, py, x1, y1, x2, y2);
+          if (hit.dist <= 10) {
+            const txt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
+            return {
+              id: "rigWinch",
+              label: `Rigging Rope: ${txt}  (Click/Wheel to adjust winch tension)`,
+              x: hit.x,
+              y: hit.y - 18
+            };
+          }
         }
       }
 
@@ -1524,7 +1567,7 @@
       }
 
       // 3b. Meshed Gear Train (crankable with Q/E/Wheel/Right-click)
-      if (this.gearInstalled && pointInRect(px, py, 114, 266, 184, 122)) {
+      if (this.roomMode !== "tutorial" && this.gearInstalled && pointInRect(px, py, 114, 266, 184, 122)) {
         return {
           id: "gearTrain",
           label: "Brass Gear Train  (Q/E/Wheel/Right-click to crank)",
@@ -1549,30 +1592,32 @@
         };
       }
 
-      // 4a. Interlocking Brass Coupling Pinion Gear between concentric rings
-      const pinOff = this.ringsCoupled ? 0 : 7;
-      if (distToCircle(px, py, 456 + 52 + pinOff, 344 + 52 + pinOff, 18)) {
-        return {
-          id: "ringPinion",
-          label: this.ringsCoupled
-            ? "Coupling Pinion: ENGAGED (Click to disengage rings)"
-            : "Coupling Pinion: DISENGAGED (Click to couple rings)",
-          x: 456 + 52 + pinOff,
-          y: 344 + 26 + pinOff
-        };
-      }
-
-      // 4b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door
-      const doorDist = Math.hypot(px - 456, py - 344);
-      for (const ring of this.rings) {
-        if (doorDist >= ring.hitMin && doorDist <= ring.hitMax) {
-          const aligned = ring.state === 0;
+      if (this.roomMode !== "tutorial") {
+        // 4a. Interlocking Brass Coupling Pinion Gear between concentric rings
+        const pinOff = this.ringsCoupled ? 0 : 7;
+        if (distToCircle(px, py, 456 + 52 + pinOff, 344 + 52 + pinOff, 18)) {
           return {
-            id: ring.id,
-            label: `${ring.label}: ${aligned ? "ALIGNED" : "MISALIGNED"}  (Click/Wheel/Q/E to rotate)`,
-            x: 456,
-            y: 344 - ring.radius - 18
+            id: "ringPinion",
+            label: this.ringsCoupled
+              ? "Coupling Pinion: ENGAGED (Click to disengage rings)"
+              : "Coupling Pinion: DISENGAGED (Click to couple rings)",
+            x: 456 + 52 + pinOff,
+            y: 344 + 26 + pinOff
           };
+        }
+
+        // 4b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door
+        const doorDist = Math.hypot(px - 456, py - 344);
+        for (const ring of this.rings) {
+          if (doorDist >= ring.hitMin && doorDist <= ring.hitMax) {
+            const aligned = ring.state === 0;
+            return {
+              id: ring.id,
+              label: `${ring.label}: ${aligned ? "ALIGNED" : "MISALIGNED"}  (Click/Wheel/Q/E to rotate)`,
+              x: 456,
+              y: 344 - ring.radius - 18
+            };
+          }
         }
       }
 
@@ -1626,17 +1671,19 @@
         }
       }
 
-      // 7b. Shifting Cannon Carriage on iron deck rail
-      const canX = 776 + this.cannonShiftX;
-      const canY = 336 + this.cannonDrop;
-      if (pointInRect(px, py, canX - 58, canY - 26, 116, 62)) {
-        const shiftTxt = this.cannonShift === 0 ? "CENTER" : this.cannonShift < 0 ? "PORT" : "STBD";
-        return {
-          id: "cannonCarriage",
-          label: `Cannon Carriage: ${shiftTxt}  (Click/Wheel/Q/E to shift ballast)`,
-          x: canX,
-          y: canY - 40
-        };
+      if (this.roomMode !== "tutorial") {
+        // 7b. Shifting Cannon Carriage on iron deck rail
+        const canX = 776 + this.cannonShiftX;
+        const canY = 336 + this.cannonDrop;
+        if (pointInRect(px, py, canX - 58, canY - 26, 116, 62)) {
+          const shiftTxt = this.cannonShift === 0 ? "CENTER" : this.cannonShift < 0 ? "PORT" : "STBD";
+          return {
+            id: "cannonCarriage",
+            label: `Cannon Carriage: ${shiftTxt}  (Click/Wheel/Q/E to shift ballast)`,
+            x: canX,
+            y: canY - 40
+          };
+        }
       }
 
       // 8. Cannonballs (on shot rack OR inside ballast sling)
@@ -1850,14 +1897,23 @@
       this.ui.chipPressure.classList.toggle("chip-danger", zone === "danger");
       const ringCount = this._alignedRingCount();
       setChip(this.ui.chipRings, ringCount === 2, ringCount === 2 ? "Rings OK" : `Rings ${ringCount}/2`);
+      const isTut = this.roomMode === "tutorial";
+      this.ui.chipGears.hidden = isTut;
+      this.ui.chipRig.hidden = isTut;
+      this.ui.chipBallast.hidden = isTut;
+      this.ui.chipRings.hidden = isTut;
+      this.ui.timerWrap.hidden = isTut;
+      this.ui.integrityWrap.hidden = isTut;
+
       const sterileCount = this._sterileTrayCount();
+      const totalTrays = this.trays.length;
       const avgPct = this._averageSterilizePct();
-      const trayChipTxt = sterileCount === 3
-        ? "Sterile 3/3"
+      const trayChipTxt = sterileCount === totalTrays
+        ? `Sterile ${totalTrays}/${totalTrays}`
         : avgPct > 0
-          ? `Trays ${trays}/3 · ${avgPct}%`
-          : `Trays ${trays}/3`;
-      setChip(this.ui.chipTrays, sterileCount === 3 || (trays === 3 && this.doorClosed), trayChipTxt);
+          ? `Trays ${trays}/${totalTrays} · ${avgPct}%`
+          : `Trays ${trays}/${totalTrays}`;
+      setChip(this.ui.chipTrays, sterileCount === totalTrays || (trays === totalTrays && this.doorClosed), trayChipTxt);
       setChip(
         this.ui.chipCycle,
         this.sterilized,
@@ -1897,7 +1953,7 @@
 
       if (this.state === STATE.PLAYING) {
         this.elapsed += dt;
-        if (!this.sterilized) {
+        if (!this.sterilized && this.roomMode === "main") {
           this.timeLeft = Math.max(0, this.timeLeft - dt);
           if (this.timeLeft <= 0) {
             this._triggerDefeat("Time expired — rising seawater flooded the hold.");
@@ -2128,14 +2184,20 @@
       // 1. Sunken galleon wooden interior & underwater lighting
       this.env.renderInterior(ctx);
 
-      // 2. Interactive Puzzle Stations (overhead rigging & pulleys behind valves/autoclave)
-      this._renderRigging(ctx);
-      this._renderValveManifold(ctx);
-      this._renderGearTrain(ctx);
-      this._renderCannonBallast(ctx);
-      this._renderAutoclave(ctx);
-      this._renderTrayRack(ctx);
-      this._renderLooseGear(ctx);
+      // 2. Interactive Puzzle Stations (Tutorial Room shows only autoclave, basic valves & 1 sealed tray)
+      if (this.roomMode === "tutorial") {
+        this._renderValveManifold(ctx);
+        this._renderAutoclave(ctx);
+        this._renderTrayRack(ctx);
+      } else {
+        this._renderRigging(ctx);
+        this._renderValveManifold(ctx);
+        this._renderGearTrain(ctx);
+        this._renderCannonBallast(ctx);
+        this._renderAutoclave(ctx);
+        this._renderTrayRack(ctx);
+        this._renderLooseGear(ctx);
+      }
       this._renderSteamBursts(ctx);
       this._renderSparkles(ctx);
 
@@ -2148,6 +2210,9 @@
         this._renderCollisionBounds(ctx);
       }
       this._renderSelectionReticle(ctx);
+      if (this.roomMode === "tutorial" && this.state === STATE.PLAYING) {
+        this._renderTutorialGuide(ctx);
+      }
       ctx.restore();
 
       // Gravity-upright tooltips & floating feedback toast
@@ -2378,22 +2443,24 @@
 
       ctx.save();
 
-      // 1. Overhead Relief Chimney Stack above Valve C (vents steam straight upward!)
-      drawLivePipe(552, 118, 552, 64, 15, "iron", flow.reliefLevel * 38, "rgba(182, 240, 250, 0.85)", true);
-      ctx.fillStyle = "#8a683a";
-      ctx.strokeStyle = "#1c150e";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(540, 58, 24, 9, 3);
-      ctx.fill();
-      ctx.stroke();
+      // 1. Overhead Relief Chimney Stack & side branches (Main Hold only)
+      if (this.roomMode !== "tutorial") {
+        drawLivePipe(552, 118, 552, 64, 15, "iron", flow.reliefLevel * 38, "rgba(182, 240, 250, 0.85)", true);
+        ctx.fillStyle = "#8a683a";
+        ctx.strokeStyle = "#1c150e";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(540, 58, 24, 9, 3);
+        ctx.fill();
+        ctx.stroke();
 
-      // 2. Branch Pipe: Valve A -> Left Brass Gear Train Drive Cylinder
-      drawLivePipe(232, 228, 205, 228, 12, "copper", flow.intakeLevel * 30, "rgba(255, 214, 118, 0.8)", false);
-      drawLivePipe(205, 228, 205, 264, 12, "copper", flow.intakeLevel * 34, "rgba(255, 214, 118, 0.8)", false);
+        // 2. Branch Pipe: Valve A -> Left Brass Gear Train Drive Cylinder
+        drawLivePipe(232, 228, 205, 228, 12, "copper", flow.intakeLevel * 30, "rgba(255, 214, 118, 0.8)", false);
+        drawLivePipe(205, 228, 205, 264, 12, "copper", flow.intakeLevel * 34, "rgba(255, 214, 118, 0.8)", false);
 
-      // 3. Branch Pipe: Valve C -> Right Cannon Ballast Auxiliary Bleed Line
-      drawLivePipe(552, 228, 716, 228, 10, "iron", flow.reliefLevel * 28, "rgba(130, 226, 240, 0.72)", false);
+        // 3. Branch Pipe: Valve C -> Right Cannon Ballast Auxiliary Bleed Line
+        drawLivePipe(552, 228, 716, 228, 10, "iron", flow.reliefLevel * 28, "rgba(130, 226, 240, 0.72)", false);
+      }
 
       // 4. Vertical feed pipes from upper header (y=118) down through each valve
       for (const v of this.valves) {
@@ -2903,8 +2970,16 @@
       ctx.restore();
       ctx.restore();
 
-      // Outer concentric rotatable brass steam-channel rings around autoclave collar
-      this._renderChannelRings(ctx, cx, cy);
+      // Outer concentric rotatable brass steam-channel rings (Main Hold only; clean brass rim in Tutorial Room)
+      if (this.roomMode === "tutorial") {
+        ctx.strokeStyle = "#b58d48";
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 64, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        this._renderChannelRings(ctx, cx, cy);
+      }
 
       // CYCLE Start Plunger Button (shifted right for clean ring clearance)
       const ready = this._isReadyToCycle();
@@ -3256,9 +3331,12 @@
 
     _renderTrayRack(ctx) {
       ctx.save();
-      // Foreground wooden workbench shelf for the 3 sealed trays
+      // Foreground wooden workbench shelf (compact centered rack in Tutorial Room)
+      const isTut = this.roomMode === "tutorial";
+      const rx = isTut ? 386 : 244;
+      const rw = isTut ? 140 : 316;
       ctx.fillStyle = "rgba(2, 8, 12, 0.55)";
-      ctx.fillRect(246, 496, 314, 14);
+      ctx.fillRect(rx + 2, 496, rw - 2, 14);
 
       const bench = ctx.createLinearGradient(0, 446, 0, 504);
       bench.addColorStop(0, "#59422b");
@@ -3268,14 +3346,14 @@
       ctx.strokeStyle = "#17100a";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.roundRect(244, 448, 316, 52, 8);
+      ctx.roundRect(rx, 448, rw, 52, 8);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = "#cbb588";
       ctx.font = "700 9px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("SEALED SPECIMEN TRAYS", 402, 441);
+      ctx.fillText(isTut ? "TRAINING TRAY" : "SEALED SPECIMEN TRAYS", rx + rw / 2, 441);
 
       // Draw trays sitting on the rack
       for (const t of this.trays) {
@@ -3636,6 +3714,68 @@
           ctx.setLineDash([]);
         }
       }
+      ctx.restore();
+    }
+
+    _renderTutorialGuide(ctx) {
+      const tray = this.trays[0];
+      let msg = "";
+      let hx = null;
+      let hy = null;
+      let hr = 32;
+
+      if (!tray.loaded && this.doorClosed) {
+        msg = "Tutorial 1/5: Click or press Space on the Autoclave Door to open it";
+        hx = 456; hy = 344; hr = 64;
+      } else if (!tray.loaded && !this.doorClosed) {
+        msg = "Tutorial 2/5: Click or drag the Sealed Tray inside the Autoclave";
+        hx = tray.rackX; hy = tray.rackY; hr = 42;
+      } else if (tray.loaded && !this.doorClosed) {
+        msg = "Tutorial 3/5: Close & clamp the Autoclave Door";
+        hx = 388; hy = 344; hr = 40;
+      } else if (!this._isPressureValid() && !tray.sterile) {
+        msg = "Tutorial 4/5: Turn both basic valves into the SAFE zone (65–75 PSI)";
+        hx = this.valves[0].state < 2 ? this.valves[0].x : this.valves[1].x;
+        hy = this.valves[0].y;
+        hr = 36;
+      } else if (!tray.sterile) {
+        msg = `Tutorial 5/5: Hold SAFE pressure — sterilizing tray (${Math.round(tray.sterilizeProgress * 100)}%)`;
+        hx = 456; hy = 344; hr = 38;
+      } else {
+        msg = "Ready! Press CYCLE on the autoclave to finish training";
+        hx = 574; hy = 358; hr = 28;
+      }
+
+      if (hx !== null) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.time * 5.2);
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 224, 122, ${(0.45 + pulse * 0.5).toFixed(3)})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(hx, hy, hr + pulse * 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      // Clean floating instruction pill near top of tutorial room
+      ctx.save();
+      ctx.font = "700 12.5px Inter, system-ui, sans-serif";
+      const tw = ctx.measureText(msg).width;
+      const bw = tw + 28;
+      const bx = (WORLD_W - bw) / 2;
+      ctx.fillStyle = "rgba(6, 20, 28, 0.92)";
+      ctx.strokeStyle = "#e7be6d";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(bx, 66, bw, 28, 999);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#ffe6a6";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(msg, WORLD_W / 2, 80.5);
       ctx.restore();
     }
 
