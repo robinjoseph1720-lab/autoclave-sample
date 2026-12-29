@@ -52,6 +52,9 @@
       };
 
       this.hover = null; // { id, label, x, y }
+      this.selectedId = "looseGear";
+      this.inputMode = "keyboard"; // "keyboard" | "mouse"
+      this.drag = null; // { id, startX, startY, x, y, moved, pointerId }
       this.cursorWorld = { x: WORLD_W / 2, y: WORLD_H / 2 };
       this.time = 0;
       this.shakeTime = 0;
@@ -98,16 +101,24 @@
       this.gearAnimating = false;
       this.gearAnimT = 0;
       this.gearAngle = 0;
+      this.gearBoostVel = 0;
+      this.looseGearAngle = 0;
+      this.looseGearTargetAngle = 0;
       this.looseGearPos = { x: 142, y: 466 };
       this.gearShaftPos = { x: 212, y: 326 };
 
       // 3. Autoclave Door & Sterilization Cycle
       this.doorClosed = true;
       this.doorOpenAmt = 0; // 0 = closed, 1 = fully swung open
+      this.doorWheelAngle = 0;
+      this.doorWheelTargetAngle = 0;
       this.cycling = false;
       this.cycleProgress = 0;
       this.sterilized = false;
       this.cycleBtnPulse = 0;
+
+      this.selectedId = "looseGear";
+      this.drag = null;
 
       // 4. Sealed Trays (3 specimen trays on deck rack)
       this.trays = [
@@ -195,29 +206,345 @@
     }
 
     _bindPointer() {
+      // Prevent browser context menu on canvas so right-click can counter-rotate valves/gears
+      this.canvas.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+      });
+
       this.canvas.addEventListener("pointermove", (e) => {
         const pt = this.engine.screenToWorld(e.clientX, e.clientY);
         this.cursorWorld.x = pt.x;
         this.cursorWorld.y = pt.y;
+
+        if (this.drag && this.drag.pointerId === e.pointerId) {
+          this.drag.x = pt.x;
+          this.drag.y = pt.y;
+          if (Math.hypot(pt.x - this.drag.startX, pt.y - this.drag.startY) > 8) {
+            this.drag.moved = true;
+          }
+          this.canvas.style.cursor = "grabbing";
+          return;
+        }
+
         if (this.started && !this.ui.overlayWin.hidden) {
           this.hover = null;
           this.canvas.style.cursor = "default";
           return;
         }
         this.hover = this._hitTest(pt.x, pt.y);
-        this.canvas.style.cursor = this.hover ? "pointer" : "default";
+        if (this.hover) {
+          this.inputMode = "mouse";
+          this.selectedId = this.hover.id;
+        }
+        this.canvas.style.cursor = this.hover ? (this._isDraggable(this.hover.id) ? "grab" : "pointer") : "default";
       });
 
       this.canvas.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0 && e.pointerType === "mouse") return;
         this.sound.unlock();
         if (!this.started || !this.ui.overlayWin.hidden) return;
         const pt = this.engine.screenToWorld(e.clientX, e.clientY);
         const hit = this._hitTest(pt.x, pt.y);
-        if (hit) {
-          this._interact(hit.id);
+        if (!hit) return;
+
+        this.inputMode = "mouse";
+        this.selectedId = hit.id;
+
+        // Right-click counter-rotates valves, gears, or the autoclave door wheel
+        if (e.button === 2) {
+          if (this._isRotatable(hit.id)) {
+            this._rotate(hit.id, -1);
+          } else {
+            this._interact(hit.id);
+          }
+          return;
         }
+
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+
+        if (this._isDraggable(hit.id) && !this.cycling) {
+          this.drag = {
+            id: hit.id,
+            pointerId: e.pointerId,
+            startX: pt.x,
+            startY: pt.y,
+            x: pt.x,
+            y: pt.y,
+            moved: false
+          };
+          this.canvas.style.cursor = "grabbing";
+          return;
+        }
+
+        this._interact(hit.id);
       });
+
+      const endDrag = (e) => {
+        if (!this.drag || this.drag.pointerId !== e.pointerId) return;
+        const d = this.drag;
+        this.drag = null;
+        this.canvas.style.cursor = "default";
+
+        if (!d.moved) {
+          // Short click behaves identically to instant activation
+          this._interact(d.id);
+          return;
+        }
+
+        // Handle drop targets for dragged physical components
+        if (d.id === "looseGear") {
+          if (distToCircle(d.x, d.y, this.gearShaftPos.x, this.gearShaftPos.y, 92)) {
+            this._interact("looseGear");
+          } else {
+            this._showToast("Drop the brass gear onto the center gear shaft", "#f0c869");
+          }
+        } else if (d.id.startsWith("tray_")) {
+          const idx = parseInt(d.id.split("_")[1], 10);
+          const tray = this.trays[idx];
+          if (!tray) return;
+          const overChamber = distToCircle(d.x, d.y, 456, 344, 88);
+          const overRack = pointInRect(d.x, d.y, 224, 424, 356, 108);
+          if (!tray.loaded && overChamber) {
+            this._interact(d.id);
+          } else if (tray.loaded && overRack) {
+            this._interact(d.id);
+          }
+        } else if (d.id.startsWith("ball_")) {
+          const idx = parseInt(d.id.split("_")[1], 10);
+          const ball = this.cannonBalls[idx];
+          if (!ball) return;
+          const overSling = distToCircle(d.x, d.y, 776, 391 + this.cannonDrop, 88);
+          const overRack = pointInRect(d.x, d.y, 624, 434, 240, 96);
+          if (!ball.loaded && overSling) {
+            this._interact(d.id);
+          } else if (ball.loaded && overRack) {
+            this._interact(d.id);
+          }
+        }
+      };
+
+      window.addEventListener("pointerup", endDrag);
+      window.addEventListener("pointercancel", endDrag);
+
+      // Mouse wheel rotates hovered (or currently selected) valve, gear, or door handwheel
+      this.canvas.addEventListener("wheel", (e) => {
+        if (!this.started || !this.ui.overlayWin.hidden) return;
+        const pt = this.engine.screenToWorld(e.clientX, e.clientY);
+        const hit = this._hitTest(pt.x, pt.y);
+        const targetId = (hit && hit.id) || this.selectedId;
+        if (targetId && this._isRotatable(targetId)) {
+          e.preventDefault();
+          this.sound.unlock();
+          this.inputMode = "mouse";
+          this.selectedId = targetId;
+          this._rotate(targetId, e.deltaY > 0 ? 1 : -1);
+        }
+      }, { passive: false });
+    }
+
+    _isRotatable(id) {
+      return id.startsWith("valve") || id === "gearTrain" || id === "looseGear" || id === "door";
+    }
+
+    _isDraggable(id) {
+      if (id === "looseGear") return !this.gearInstalled && !this.gearAnimating;
+      if (id.startsWith("tray_")) return !this.sterilized;
+      if (id.startsWith("ball_")) return !this.cycling;
+      return false;
+    }
+
+    _getSelectableItems() {
+      const items = [
+        ...this.valves.map((v) => {
+          const val = v.values[v.state];
+          const sign = val > 0 ? `+${val}` : String(val);
+          return { id: v.id, x: v.x, y: v.y, r: v.r + 8, label: `${v.label}: ${sign} PSI  (Q/E/Wheel to rotate)` };
+        })
+      ];
+
+      if (!this.gearInstalled && !this.gearAnimating) {
+        items.push({
+          id: "looseGear",
+          x: this.looseGearPos.x,
+          y: this.looseGearPos.y,
+          r: 32,
+          label: "Loose Brass Gear  (Space/Click to fit · Q/E to spin)"
+        });
+        items.push({
+          id: "gearShaft",
+          x: this.gearShaftPos.x,
+          y: this.gearShaftPos.y,
+          r: 30,
+          label: "Empty Gear Shaft — Fit Loose Brass Gear"
+        });
+      } else {
+        items.push({
+          id: "gearTrain",
+          x: 205,
+          y: 326,
+          r: 56,
+          label: "Brass Gear Train  (Q/E/Wheel to manually crank)"
+        });
+      }
+
+      const doorX = this.doorOpenAmt >= 0.45 ? 388 : 456;
+      const doorY = 344;
+      items.push({
+        id: "door",
+        x: doorX,
+        y: doorY,
+        r: this.doorOpenAmt >= 0.45 ? 40 : 66,
+        label: this.gearInstalled
+          ? this.doorClosed
+            ? "Autoclave Door (Space/Click/Q/E to open)"
+            : "Autoclave Door (Space/Click/Q/E to clamp)"
+          : "Autoclave Door — Locked (Fit missing gear!)"
+      });
+
+      items.push({
+        id: "cycleBtn",
+        x: 566,
+        y: 354,
+        r: 25,
+        label: this.sterilized
+          ? "Cycle Complete — Trays Sterilized"
+          : this.cycling
+            ? "Sterilization in progress..."
+            : this._isReadyToCycle()
+              ? "Start Autoclave Cycle  (Space/Click!)"
+              : "Autoclave Cycle  (Locked — check gauges)"
+      });
+
+      for (const t of this.trays) {
+        const tx = t.loaded ? t.slotX : t.rackX;
+        const ty = t.loaded ? t.slotY : t.rackY;
+        if (!t.loaded || (this.doorOpenAmt > 0.6 && !this.cycling)) {
+          items.push({
+            id: `tray_${t.id}`,
+            x: tx,
+            y: ty,
+            r: t.loaded ? 22 : 34,
+            label: t.loaded
+              ? `${t.name} (Space/Click/Drag to unload)`
+              : `${t.name} — Sealed Tray (Space/Click/Drag to load)`
+          });
+        }
+      }
+
+      for (const b of this.cannonBalls) {
+        items.push({
+          id: `ball_${b.id}`,
+          x: b.x,
+          y: b.y,
+          r: 22,
+          label: b.loaded
+            ? "Ballast Shot 60kg (Space/Click/Drag to remove)"
+            : "Iron Cannonball 60kg (Space/Click/Drag to load)"
+        });
+      }
+
+      return items;
+    }
+
+    _cycleSelection(step) {
+      const items = this._getSelectableItems();
+      if (!items.length) return;
+      const idx = items.findIndex((x) => x.id === this.selectedId);
+      const next = (idx + step + items.length) % items.length;
+      this.selectedId = items[next].id;
+      this.inputMode = "keyboard";
+      this.hover = null;
+      this.sound.playTone({ type: "sine", startFreq: 520, endFreq: 610, duration: 0.04, gain: 0.025 });
+    }
+
+    _moveSelectionSpatial(dx, dy) {
+      const items = this._getSelectableItems();
+      if (!items.length) return;
+      const current = items.find((x) => x.id === this.selectedId) || items[0];
+
+      let best = null;
+      let bestScore = Infinity;
+      for (const it of items) {
+        if (it.id === current.id) continue;
+        const vx = it.x - current.x;
+        const vy = it.y - current.y;
+        const dot = vx * dx + vy * dy;
+        if (dot <= 14) continue;
+        const perp = Math.abs(vx * -dy + vy * dx);
+        const score = dot + perp * 2.1;
+        if (score < bestScore) {
+          bestScore = score;
+          best = it;
+        }
+      }
+
+      if (best) {
+        this.selectedId = best.id;
+        this.inputMode = "keyboard";
+        this.hover = null;
+        this.sound.playTone({ type: "sine", startFreq: 480, endFreq: 560, duration: 0.04, gain: 0.025 });
+      }
+    }
+
+    _rotate(id, dir) {
+      if (this.cycling) {
+        this.sound.errorBuzz();
+        this._showToast("Mechanisms locked during sterilization cycle!", "#e07a5f");
+        return;
+      }
+
+      if (id.startsWith("valve")) {
+        const v = this.valves.find((x) => x.id === id);
+        if (!v) return;
+        v.state = (v.state + dir + 3) % 3;
+        v.targetAngle += dir * ((Math.PI * 2) / 3);
+        this.moves += 1;
+        this.sound.valveTurn(v.state);
+        this._emitSteam(v.x, v.y - 18, v.id === "valveC" ? 14 : 7, 0, -1);
+
+        const psi = this._computeTargetPsi();
+        if (this._isPressureValid()) {
+          this._showToast(`Pressure balanced: ${psi} PSI (Optimal!)`, "#6be8b8");
+        } else if (psi > TARGET_PSI_MAX) {
+          this._showToast(`Overpressure! ${psi} PSI — open Valve C relief`, "#f27a66");
+          this.shakeTime = 0.14;
+          this.shakePower = 3.5;
+        }
+        this._syncHUD();
+        return;
+      }
+
+      if (id === "gearTrain" && this.gearInstalled) {
+        this.gearBoostVel = clamp(this.gearBoostVel + dir * 5.2, -9, 9);
+        this.sound.playTone({ type: "triangle", startFreq: dir > 0 ? 320 : 250, endFreq: dir > 0 ? 440 : 190, duration: 0.09, gain: 0.05 });
+        this._emitSparkles(212, 326, "#f0c869", 5);
+        return;
+      }
+
+      if (id === "looseGear" && !this.gearInstalled) {
+        this.looseGearTargetAngle += dir * (Math.PI / 3);
+        this.sound.playTone({ type: "triangle", startFreq: 420, endFreq: 360, duration: 0.06, gain: 0.04 });
+        return;
+      }
+
+      if (id === "door") {
+        if (!this.gearInstalled) {
+          this.doorWheelTargetAngle += dir * 0.25;
+          this.sound.errorBuzz();
+          this.shakeTime = 0.1;
+          this.shakePower = 2.5;
+          this._showToast("Door jammed! Fit the loose brass gear first", "#f0c869");
+          return;
+        }
+        this.doorWheelTargetAngle += dir * (Math.PI * 0.5);
+        // Rotating CCW opens closed door; CW closes open door (or toggles cleanly)
+        if (dir < 0 && this.doorClosed) {
+          this._interact("door");
+        } else if (dir > 0 && !this.doorClosed) {
+          this._interact("door");
+        } else {
+          this.sound.playTone({ type: "triangle", startFreq: 260, endFreq: 300, duration: 0.07, gain: 0.04 });
+        }
+      }
     }
 
     _handleKeyDown(code, e) {
@@ -226,15 +553,75 @@
         const muted = this.sound.toggleMute();
         this.ui.btnMute.setAttribute("aria-pressed", String(muted));
         this.ui.btnMute.textContent = muted ? "OFF" : "SFX";
-      } else if (code === "KeyR") {
+        return;
+      }
+      if (code === "KeyR") {
         this.resetRoom();
-      } else if (code === "Backquote" || code === "F3") {
+        return;
+      }
+      if (code === "Backquote" || code === "F3") {
         if (e) e.preventDefault();
         const on = this.engine.toggleDebug();
         this.ui.btnDebug.setAttribute("aria-pressed", String(on));
-      } else if (code === "Enter" && !this.started) {
-        this.started = true;
-        this.ui.overlayIntro.hidden = true;
+        return;
+      }
+      if (!this.started) {
+        if (code === "Enter" || code === "Space") {
+          this.started = true;
+          this.ui.overlayIntro.hidden = true;
+          this._showToast("Use Arrows/Tab to select · Q/E to rotate · Space/Enter to activate", "#e7c375");
+        }
+        return;
+      }
+      if (!this.ui.overlayWin.hidden) {
+        if (code === "Enter" || code === "Space") {
+          this.resetRoom();
+        }
+        return;
+      }
+
+      // Keyboard Selection (Tab / Shift+Tab, WASD / Arrow Keys, Number shortcuts 1-9)
+      if (code === "Tab") {
+        if (e) e.preventDefault();
+        this._cycleSelection(e && e.shiftKey ? -1 : 1);
+      } else if (code === "ArrowLeft" || code === "KeyA") {
+        this._moveSelectionSpatial(-1, 0);
+      } else if (code === "ArrowRight" || code === "KeyD") {
+        this._moveSelectionSpatial(1, 0);
+      } else if (code === "ArrowUp" || code === "KeyW") {
+        this._moveSelectionSpatial(0, -1);
+      } else if (code === "ArrowDown" || code === "KeyS") {
+        this._moveSelectionSpatial(0, 1);
+      } else if (code === "KeyQ" || code === "BracketLeft" || code === "PageDown") {
+        // Rotate counter-clockwise
+        if (this.selectedId) this._rotate(this.selectedId, -1);
+      } else if (code === "KeyE" || code === "BracketRight" || code === "PageUp") {
+        // Rotate clockwise
+        if (this.selectedId) this._rotate(this.selectedId, 1);
+      } else if (code === "Space" || code === "Enter") {
+        // Activate currently selected component
+        if (this.selectedId) {
+          this._interact(this.selectedId);
+        }
+      } else if (code >= "Digit1" && code <= "Digit9") {
+        const idx = parseInt(code.replace("Digit", ""), 10) - 1;
+        const quickMap = [
+          "valveA",
+          "valveB",
+          "valveC",
+          this.gearInstalled ? "gearTrain" : "looseGear",
+          "door",
+          "cycleBtn",
+          "tray_0",
+          "tray_1",
+          "tray_2"
+        ];
+        if (quickMap[idx]) {
+          this.selectedId = quickMap[idx];
+          this.inputMode = "keyboard";
+          this.hover = null;
+          this.sound.playTone({ type: "sine", startFreq: 540, endFreq: 640, duration: 0.04, gain: 0.025 });
+        }
       }
     }
 
@@ -315,6 +702,16 @@
           label: "Empty Gear Shaft — Needs Loose Brass Gear",
           x: this.gearShaftPos.x,
           y: this.gearShaftPos.y - 46
+        };
+      }
+
+      // 3b. Meshed Gear Train (crankable with Q/E/Wheel/Right-click)
+      if (this.gearInstalled && pointInRect(px, py, 114, 266, 184, 122)) {
+        return {
+          id: "gearTrain",
+          label: "Brass Gear Train  (Q/E/Wheel/Right-click to crank)",
+          x: 205,
+          y: 252
         };
       }
 
@@ -400,28 +797,12 @@
 
     _interact(id) {
       if (id.startsWith("valve")) {
-        if (this.cycling) {
-          this.sound.errorBuzz();
-          this._showToast("Valves locked during sterilization cycle!", "#e07a5f");
-          return;
-        }
-        const v = this.valves.find((x) => x.id === id);
-        if (!v) return;
-        v.state = (v.state + 1) % 3;
-        v.targetAngle = v.state * ((Math.PI * 2) / 3);
-        this.moves += 1;
-        this.sound.valveTurn(v.state);
-        this._emitSteam(v.x, v.y - 18, v.id === "valveC" ? 14 : 7, 0, -1);
+        this._rotate(id, 1);
+        return;
+      }
 
-        const psi = this._computeTargetPsi();
-        if (this._isPressureValid()) {
-          this._showToast(`Pressure balanced: ${psi} PSI (Optimal!)`, "#6be8b8");
-        } else if (psi > TARGET_PSI_MAX) {
-          this._showToast(`Overpressure! ${psi} PSI — open Valve C relief`, "#f27a66");
-          this.shakeTime = 0.14;
-          this.shakePower = 3.5;
-        }
-        this._syncHUD();
+      if (id === "gearTrain") {
+        this._rotate("gearTrain", 1);
         return;
       }
 
@@ -593,6 +974,7 @@
         if (this.gearAnimT >= 1) {
           this.gearAnimating = false;
           this.gearInstalled = true;
+          this.selectedId = "door";
           this.sound.gearSnap();
           this.shakeTime = 0.16;
           this.shakePower = 4;
@@ -602,9 +984,14 @@
         }
       }
 
+      // Smooth manual gear rotation damping & handwheel rotation
+      this.gearBoostVel = lerp(this.gearBoostVel, 0, Math.min(1, dt * 3.8));
+      this.looseGearAngle = lerp(this.looseGearAngle, this.looseGearTargetAngle, Math.min(1, dt * 11));
+      this.doorWheelAngle = lerp(this.doorWheelAngle, this.doorWheelTargetAngle, Math.min(1, dt * 10));
+
       // Spinning gear train once installed
       if (this.gearInstalled) {
-        const speed = this.cycling ? 2.4 : 0.95;
+        const speed = (this.cycling ? 2.4 : 0.95) + this.gearBoostVel;
         this.gearAngle += dt * speed;
       }
 
@@ -612,12 +999,17 @@
       const targetOpen = this.doorClosed ? 0 : 1;
       this.doorOpenAmt = lerp(this.doorOpenAmt, targetOpen, Math.min(1, dt * 7.5));
 
-      // Smooth tray movement between deck rack & autoclave interior
+      // Smooth tray movement between deck rack & autoclave interior (or cursor when dragged)
       for (const t of this.trays) {
-        const tx = t.loaded ? t.slotX : t.rackX;
-        const ty = t.loaded ? t.slotY : t.rackY;
-        t.animX = lerp(t.animX, tx, Math.min(1, dt * 10));
-        t.animY = lerp(t.animY, ty, Math.min(1, dt * 10));
+        if (this.drag && this.drag.moved && this.drag.id === `tray_${t.id}`) {
+          t.animX = this.drag.x;
+          t.animY = this.drag.y;
+        } else {
+          const tx = t.loaded ? t.slotX : t.rackX;
+          const ty = t.loaded ? t.slotY : t.rackY;
+          t.animX = lerp(t.animX, tx, Math.min(1, dt * 10));
+          t.animY = lerp(t.animY, ty, Math.min(1, dt * 10));
+        }
       }
 
       // Smooth cannon ballast drop & balance scale tilt
@@ -628,10 +1020,15 @@
       this.scaleTilt = lerp(this.scaleTilt, targetTilt, Math.min(1, dt * 5));
 
       for (const b of this.cannonBalls) {
-        const tx = b.loaded ? 776 + b.slingOffsetX : b.rackX;
-        const ty = b.loaded ? 391 + this.cannonDrop : b.rackY;
-        b.x = lerp(b.x, tx, Math.min(1, dt * 10));
-        b.y = lerp(b.y, ty, Math.min(1, dt * 10));
+        if (this.drag && this.drag.moved && this.drag.id === `ball_${b.id}`) {
+          b.x = this.drag.x;
+          b.y = this.drag.y;
+        } else {
+          const tx = b.loaded ? 776 + b.slingOffsetX : b.rackX;
+          const ty = b.loaded ? 391 + this.cannonDrop : b.rackY;
+          b.x = lerp(b.x, tx, Math.min(1, dt * 10));
+          b.y = lerp(b.y, ty, Math.min(1, dt * 10));
+        }
       }
 
       // Overpressure steam vent warning
@@ -717,7 +1114,9 @@
       // 3. Foreground depth vignette
       this.env.renderForeground(ctx);
 
-      // 4. Diegetic hover tooltip & floating feedback toast
+      // 4. Diegetic drag drop-zone cue, keyboard/mouse selection reticle, tooltip & toast
+      this._renderDropZones(ctx);
+      this._renderSelectionReticle(ctx);
       this._renderHoverTooltip(ctx);
       this._renderToast(ctx);
 
@@ -989,9 +1388,13 @@
 
       let gx = this.looseGearPos.x;
       let gy = this.looseGearPos.y;
-      let rot = Math.sin(this.time * 1.4) * 0.08;
+      let rot = this.looseGearAngle + Math.sin(this.time * 1.4) * 0.06;
 
-      if (this.gearAnimating) {
+      if (this.drag && this.drag.moved && this.drag.id === "looseGear") {
+        gx = this.drag.x;
+        gy = this.drag.y;
+        rot += this.time * 1.8;
+      } else if (this.gearAnimating) {
         const t = clamp(this.gearAnimT, 0, 1);
         const ease = 1 - Math.pow(1 - t, 3);
         gx = lerp(this.looseGearPos.x, this.gearShaftPos.x, ease);
@@ -1173,6 +1576,23 @@
         ctx.arc(0, 0, 34, -Math.PI / 2, -Math.PI / 2 + this.cycleProgress * Math.PI * 2);
         ctx.stroke();
       }
+
+      // Rotating spoked brass handwheel clamp bezel around viewport
+      ctx.save();
+      ctx.rotate(this.doorWheelAngle);
+      ctx.strokeStyle = "#c99f54";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 42, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 29, Math.sin(a) * 29);
+        ctx.lineTo(Math.cos(a) * 46, Math.sin(a) * 46);
+        ctx.stroke();
+      }
+      ctx.restore();
       ctx.restore();
 
       // Outer chamber rim ring
@@ -1574,18 +1994,126 @@
       ctx.restore();
     }
 
+    _renderDropZones(ctx) {
+      if (!this.drag || !this.drag.moved) return;
+      const pulse = 0.55 + 0.45 * Math.sin(this.time * 8);
+      ctx.save();
+      ctx.strokeStyle = `rgba(104, 240, 184, ${(0.55 + pulse * 0.4).toFixed(3)})`;
+      ctx.fillStyle = "rgba(90, 240, 180, 0.12)";
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([8, 6]);
+
+      if (this.drag.id === "looseGear") {
+        ctx.beginPath();
+        ctx.arc(this.gearShaftPos.x, this.gearShaftPos.y, 38, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (this.drag.id.startsWith("tray_")) {
+        const idx = parseInt(this.drag.id.split("_")[1], 10);
+        const tray = this.trays[idx];
+        if (tray && !tray.loaded) {
+          ctx.beginPath();
+          ctx.arc(456, 344, 68, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else if (tray && tray.loaded) {
+          ctx.beginPath();
+          ctx.roundRect(244, 444, 316, 58, 10);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (this.drag.id.startsWith("ball_")) {
+        const idx = parseInt(this.drag.id.split("_")[1], 10);
+        const ball = this.cannonBalls[idx];
+        if (ball && !ball.loaded) {
+          ctx.beginPath();
+          ctx.roundRect(726, 370 + this.cannonDrop, 100, 46, 12);
+          ctx.fill();
+          ctx.stroke();
+        } else if (ball && ball.loaded) {
+          ctx.beginPath();
+          ctx.roundRect(644, 456, 202, 46, 10);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    _renderSelectionReticle(ctx) {
+      if (!this.started || !this.ui.overlayWin.hidden || !this.selectedId) return;
+      if (this.drag && this.drag.moved) return;
+
+      const items = this._getSelectableItems();
+      const target = items.find((x) => x.id === this.selectedId);
+      if (!target) return;
+
+      const pad = target.r + 5 + Math.sin(this.time * 4.2) * 2.5;
+      const b = 10; // bracket corner leg length
+      ctx.save();
+      ctx.translate(target.x, target.y);
+      ctx.strokeStyle = this.inputMode === "keyboard" ? "rgba(114, 245, 210, 0.92)" : "rgba(248, 224, 146, 0.72)";
+      ctx.lineWidth = this.inputMode === "keyboard" ? 2.6 : 1.8;
+
+      // Four crisp brass corner brackets framing the active mechanical component
+      ctx.beginPath();
+      // Top-left
+      ctx.moveTo(-pad, -pad + b);
+      ctx.lineTo(-pad, -pad);
+      ctx.lineTo(-pad + b, -pad);
+      // Top-right
+      ctx.moveTo(pad - b, -pad);
+      ctx.lineTo(pad, -pad);
+      ctx.lineTo(pad, -pad + b);
+      // Bottom-right
+      ctx.moveTo(pad, pad - b);
+      ctx.lineTo(pad, pad);
+      ctx.lineTo(pad - b, pad);
+      // Bottom-left
+      ctx.moveTo(-pad + b, pad);
+      ctx.lineTo(-pad, pad);
+      ctx.lineTo(-pad, pad - b);
+      ctx.stroke();
+
+      // Tiny rotation hint badge below rotatable components when selected by keyboard
+      if (this.inputMode === "keyboard" && this._isRotatable(target.id)) {
+        ctx.fillStyle = "rgba(6, 18, 26, 0.85)";
+        ctx.beginPath();
+        ctx.roundRect(-28, pad + 5, 56, 15, 4);
+        ctx.fill();
+        ctx.fillStyle = "#8ef7d2";
+        ctx.font = "700 8.5px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Q ↺   E ↻", 0, pad + 12.5);
+      }
+
+      ctx.restore();
+    }
+
     _renderHoverTooltip(ctx) {
-      if (!this.hover || !this.started) return;
+      if (!this.started || (this.drag && this.drag.moved)) return;
+
+      let tip = this.hover;
+      if (!tip && this.inputMode === "keyboard" && this.selectedId && this.ui.overlayWin.hidden) {
+        const sel = this._getSelectableItems().find((x) => x.id === this.selectedId);
+        if (sel) {
+          tip = { id: sel.id, label: sel.label, x: sel.x, y: sel.y - sel.r - 18 };
+        }
+      }
+      if (!tip) return;
+
       ctx.save();
       ctx.font = "600 12px Inter, system-ui, sans-serif";
-      const tw = ctx.measureText(this.hover.label).width;
+      const tw = ctx.measureText(tip.label).width;
       const bw = tw + 22;
       const bh = 26;
-      const bx = clamp(this.hover.x - bw / 2, 16, WORLD_W - bw - 16);
-      const by = clamp(this.hover.y - bh / 2, 64, WORLD_H - bh - 12);
+      const bx = clamp(tip.x - bw / 2, 16, WORLD_W - bw - 16);
+      const by = clamp(tip.y - bh / 2, 64, WORLD_H - bh - 44);
 
       ctx.fillStyle = "rgba(6, 18, 26, 0.92)";
-      ctx.strokeStyle = "rgba(220, 184, 108, 0.72)";
+      ctx.strokeStyle = this.inputMode === "keyboard" ? "rgba(114, 245, 210, 0.72)" : "rgba(220, 184, 108, 0.72)";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.roundRect(bx, by, bw, bh, 7);
@@ -1595,7 +2123,7 @@
       ctx.fillStyle = "#f4ebd4";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(this.hover.label, bx + bw / 2, by + bh / 2 + 0.5);
+      ctx.fillText(tip.label, bx + bw / 2, by + bh / 2 + 0.5);
       ctx.restore();
     }
 
