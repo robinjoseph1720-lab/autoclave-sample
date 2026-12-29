@@ -68,6 +68,7 @@
 
       this.ui = {
         chipGears: document.getElementById("chip-gears"),
+        chipRig: document.getElementById("chip-rig"),
         chipBallast: document.getElementById("chip-ballast"),
         chipPressure: document.getElementById("chip-pressure"),
         chipRings: document.getElementById("chip-rings"),
@@ -131,6 +132,15 @@
       this.ringsCoupled = true;
       this.pinionAngle = 0;
       this.pinionTargetAngle = 0;
+
+      // 5b. Overhead Nautical Rigging, Pulleys & Tension Winch (controls mechanical alignment key)
+      // -1 = SLACK, 0 = TAUT (aligned!), +1 = STRAIN (over-taut)
+      this.rigTension = -1;
+      this.rigSag = 32;
+      this.rigKeySkew = -0.28;
+      this.rigSheaveAngle = 0;
+      this.rigSheaveTargetAngle = 0;
+      this.rigWinchPos = { x: 144, y: 148 };
 
       this.selectedId = "looseGear";
       this.inputMode = "keyboard"; // "keyboard" | "mouse"
@@ -225,6 +235,15 @@
       this.ringsCoupled = true;
       this.pinionAngle = 0;
       this.pinionTargetAngle = 0;
+
+      // 5b. Overhead Nautical Rigging, Pulleys & Tension Winch (controls mechanical alignment key)
+      // -1 = SLACK, 0 = TAUT (aligned!), +1 = STRAIN (over-taut)
+      this.rigTension = -1;
+      this.rigSag = 32;
+      this.rigKeySkew = -0.28;
+      this.rigSheaveAngle = 0;
+      this.rigSheaveTargetAngle = 0;
+      this.rigWinchPos = { x: 144, y: 148 };
 
       this.selectedId = "looseGear";
       this.drag = null;
@@ -427,8 +446,12 @@
       return this.rings.reduce((sum, ring) => sum + (ring.state === 0 ? 1 : 0), 0);
     }
 
+    _isRiggingAligned() {
+      return this.rigTension === 0;
+    }
+
     _areRingsAligned() {
-      return this._alignedRingCount() === this.rings.length;
+      return this._alignedRingCount() === this.rings.length && this._isRiggingAligned();
     }
 
     _isReadyToCycle() {
@@ -760,6 +783,7 @@
     _isRotatable(id) {
       return (
         id.startsWith("valve") ||
+        id === "rigWinch" ||
         id === "outerRing" ||
         id === "innerRing" ||
         id === "gearTrain" ||
@@ -836,6 +860,15 @@
         label: this.ringsCoupled
           ? "Coupling Pinion: ENGAGED (Click to disengage rings)"
           : "Coupling Pinion: DISENGAGED (Click to couple rings)"
+      });
+
+      const rigStateTxt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
+      items.push({
+        id: "rigWinch",
+        x: this.rigWinchPos.x,
+        y: this.rigWinchPos.y,
+        r: 28,
+        label: `Rigging Winch: ${rigStateTxt}  (Click/Q/E/Wheel to tension rope)`
       });
 
       const doorX = this.doorOpenAmt >= 0.45 ? 388 : 456;
@@ -969,6 +1002,36 @@
           this.shakePower = 3.5;
         } else {
           this._showToast(`Valves set: ${eqPsi} PSI target (${eqPsi > this.currentPsi ? "rising" : "falling"})`, "#82dce8");
+        }
+        this._syncHUD();
+        return;
+      }
+
+      if (id === "rigWinch") {
+        // Step tension smoothly between -1 (SLACK), 0 (TAUT), +1 (STRAIN)
+        const next = this.rigTension + dir;
+        if (next > 1) this.rigTension = -1;
+        else if (next < -1) this.rigTension = 1;
+        else this.rigTension = next;
+
+        this.rigSheaveTargetAngle += dir * (Math.PI * 0.75);
+        this.moves += 1;
+        this.sound.playTone({
+          type: "triangle",
+          startFreq: this.rigTension === 0 ? 440 : this.rigTension > 0 ? 310 : 185,
+          endFreq: this.rigTension === 0 ? 620 : this.rigTension > 0 ? 390 : 150,
+          duration: 0.16,
+          gain: 0.06
+        });
+        if (this.rigTension === 0) {
+          this._emitSparkles(456, 252, "#6df7c0", 12);
+          this._showToast("Rigging TAUT — alignment key dead center!", "#6be8b8");
+        } else if (this.rigTension > 0) {
+          this.shakeTime = 0.1;
+          this.shakePower = 3;
+          this._showToast("Rigging OVER-TAUT — alignment skewed right!", "#f2a966");
+        } else {
+          this._showToast("Rigging SLACK — alignment skewed left!", "#ffd278");
         }
         this._syncHUD();
         return;
@@ -1190,6 +1253,17 @@
     }
 
     _hitTest(px, py) {
+      // 0. Overhead Rigging Tension Winch Pulley
+      if (distToCircle(px, py, this.rigWinchPos.x, this.rigWinchPos.y, 28)) {
+        const txt = this.rigTension === 0 ? "TAUT (ALIGNED)" : this.rigTension < 0 ? "SLACK" : "OVER-TAUT";
+        return {
+          id: "rigWinch",
+          label: `Rigging Winch: ${txt}  (Click/Wheel/Q/E to tension rope)`,
+          x: this.rigWinchPos.x + 14,
+          y: this.rigWinchPos.y - 38
+        };
+      }
+
       // 1. Steam Valves
       for (const v of this.valves) {
         if (distToCircle(px, py, v.x, v.y, v.r + 6)) {
@@ -1350,6 +1424,11 @@
         return;
       }
 
+      if (id === "rigWinch") {
+        this._rotate("rigWinch", 1);
+        return;
+      }
+
       if (id === "ringPinion") {
         if (this.cycling) {
           this.sound.errorBuzz();
@@ -1486,6 +1565,9 @@
         } else if (!this._isPressureValid()) {
           this.sound.errorBuzz();
           this._showToast(`Wait or tune valves into SAFE (65–75 PSI · now ${Math.round(this.currentPsi)} PSI)`, "#f27a66");
+        } else if (!this._isRiggingAligned()) {
+          this.sound.errorBuzz();
+          this._showToast("Adjust Rigging Winch pulley to TAUT for true alignment!", "#ffd278");
         } else if (!this._areRingsAligned()) {
           this.sound.errorBuzz();
           this._showToast(`Align both steam rings to top pipe (${this._alignedRingCount()}/2)`, "#8ef2c8");
@@ -1513,6 +1595,8 @@
       const psi = this._computeTargetPsi();
 
       setChip(this.ui.chipGears, this.gearInstalled, this.gearInstalled ? "Gears OK" : "Gears");
+      const rigLabel = this.rigTension === 0 ? "Rig OK" : this.rigTension < 0 ? "Rig SLACK" : "Rig STRAIN";
+      setChip(this.ui.chipRig, this.rigTension === 0, rigLabel);
       setChip(this.ui.chipBallast, this._isBallastValid(), `Ballast ${balls * 60}kg`);
       const psiVal = Math.round(this.currentPsi);
       const trend = this.psiRate > 1.2 ? "▲" : this.psiRate < -1.2 ? "▼" : "●";
@@ -1663,6 +1747,18 @@
         }
       }
 
+      // Smooth rigging catenary sag, pulley sheave spin & mechanical alignment key skew
+      const targetSag = this.rigTension === 0 ? 2 : this.rigTension < 0 ? 34 : -3;
+      this.rigSag = lerp(this.rigSag, targetSag, Math.min(1, dt * 7));
+      const ballastSkew = (this._loadedBallastCount() - TARGET_BALLAST) * 0.04;
+      const targetKeySkew = (this.rigTension * 0.28) + ballastSkew;
+      this.rigKeySkew = lerp(this.rigKeySkew, targetKeySkew, Math.min(1, dt * 6));
+      this.rigSheaveAngle = lerp(
+        this.rigSheaveAngle,
+        this.rigSheaveTargetAngle + this.cannonDrop * 0.06,
+        Math.min(1, dt * 8)
+      );
+
       // Update cycle-driven angular momentum transfer across all coupled gears
       this._updateGearMomentum(dt);
 
@@ -1771,7 +1867,8 @@
       // 1. Sunken galleon wooden interior & underwater lighting
       this.env.renderInterior(ctx);
 
-      // 2. Interactive Puzzle Stations
+      // 2. Interactive Puzzle Stations (overhead rigging & pulleys behind valves/autoclave)
+      this._renderRigging(ctx);
       this._renderValveManifold(ctx);
       this._renderGearTrain(ctx);
       this._renderCannonBallast(ctx);
@@ -1790,6 +1887,169 @@
       this._renderHoverTooltip(ctx);
       this._renderToast(ctx);
 
+      ctx.restore();
+    }
+
+    _renderRigging(ctx) {
+      const wx = this.rigWinchPos.x;
+      const wy = this.rigWinchPos.y;
+      const gx = 668; // center-right guide pulley sheave
+      const gy = 104;
+      const bx = 776; // main ballast pulley wheel
+      const by = 152;
+      const keyX = 456; // autoclave top alignment key pivot
+      const keyY = 250;
+
+      const tension = this.rigTension;
+      const taut = tension === 0;
+      const strain = tension > 0;
+      const vib = strain ? Math.sin(this.time * 36) * 1.6 : 0;
+
+      const drawRope = (x1, y1, x2, y2, sagAmt, highlight) => {
+        const mx = (x1 + x2) * 0.5;
+        const my = (y1 + y2) * 0.5 + sagAmt + vib;
+        ctx.save();
+        // Rope shadow
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.45)";
+        ctx.lineWidth = 7;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(x1 + 2, y1 + 3);
+        ctx.quadraticCurveTo(mx + 2, my + 3, x2 + 2, y2 + 3);
+        ctx.stroke();
+
+        // Main braided hemp rope
+        ctx.strokeStyle = strain ? "#b05c44" : taut ? "#9b7a48" : "#6e5536";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.quadraticCurveTo(mx, my, x2, y2);
+        ctx.stroke();
+
+        // Spiral fiber texture weave
+        ctx.strokeStyle = highlight;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 6]);
+        ctx.lineDashOffset = -this.rigSheaveAngle * 14;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.quadraticCurveTo(mx, my, x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      };
+
+      const fiberCol = taut
+        ? "rgba(114, 245, 192, 0.72)"
+        : strain
+          ? "rgba(255, 138, 108, 0.72)"
+          : "rgba(218, 184, 126, 0.55)";
+
+      // 1. Primary overhead rigging span: Left Winch -> Guide Sheave -> Ballast Pulley
+      drawRope(wx, wy - 16, gx, gy - 12, this.rigSag * 0.9, fiberCol);
+      drawRope(gx + 8, gy, bx - 8, by - 10, this.rigSag * 0.45, fiberCol);
+
+      // 2. Diagonal alignment stay-line: Guide Sheave -> Autoclave Top Alignment Key
+      drawRope(gx - 6, gy + 10, keyX, keyY, this.rigSag * 0.35, fiberCol);
+
+      // 3. Draw spinning Guide Pulley Sheave (hanging from overhead beam at 668, 104)
+      const drawSheave = (px, py, r, angle) => {
+        ctx.save();
+        ctx.translate(px, py);
+        // Iron ceiling hanger strap
+        ctx.fillStyle = "#362b22";
+        ctx.fillRect(-5, -42, 10, 42);
+        ctx.rotate(angle);
+        ctx.fillStyle = "#7a5b32";
+        ctx.strokeStyle = "#1c140c";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Sheave spokes
+        ctx.strokeStyle = "#3c2a15";
+        ctx.lineWidth = 2.4;
+        for (let i = 0; i < 4; i++) {
+          const a = (i / 4) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(-Math.cos(a) * (r - 2), -Math.sin(a) * (r - 2));
+          ctx.lineTo(Math.cos(a) * (r - 2), Math.sin(a) * (r - 2));
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#c9a45c";
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      };
+      drawSheave(gx, gy, 15, this.rigSheaveAngle);
+
+      // 4. Interactive Left Rope Winch Drum & Cleat
+      const isHovered = this.hover && this.hover.id === "rigWinch";
+      ctx.save();
+      ctx.translate(wx, wy);
+
+      // Mounting oak timber bracket
+      ctx.fillStyle = "#362619";
+      ctx.strokeStyle = "#160f09";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-24, -22, 48, 48, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      if (isHovered) {
+        ctx.strokeStyle = "rgba(255, 232, 138, 0.9)";
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 26, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Wrapped rope coil drum
+      ctx.save();
+      ctx.rotate(this.rigSheaveAngle);
+      ctx.fillStyle = taut ? "#6ccfa4" : strain ? "#b85c42" : "#9c7840";
+      ctx.strokeStyle = "#1f160d";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Winch crank handles
+      ctx.strokeStyle = "#e8cb84";
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 6, Math.sin(a) * 6);
+        ctx.lineTo(Math.cos(a) * 21, Math.sin(a) * 21);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.fillStyle = "#2b1d0c";
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Engraved tension readout badge under winch
+      const lbl = taut ? "TAUT" : strain ? "STRAIN" : "SLACK";
+      ctx.fillStyle = "rgba(6, 18, 24, 0.9)";
+      ctx.strokeStyle = taut ? "#6df7c0" : strain ? "#ff8864" : "#ffd278";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(-27, 26, 54, 16, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = taut ? "#6df7c0" : strain ? "#ff9275" : "#ffd278";
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, 0, 34);
       ctx.restore();
     }
 
@@ -2508,17 +2768,22 @@
         this.ringsCoupled ? "#6df7c0" : "#b89c72"
       );
 
-      // Fixed top alignment key chevron pointing directly down from intake pipe into both rings
-      ctx.fillStyle = bothAligned ? "#6df7c0" : "#ffd278";
+      // Alignment key chevron driven directly by overhead ropes, pulleys & rigging tension!
+      const rigOk = this._isRiggingAligned();
+      ctx.save();
+      ctx.translate(cx, cy - 95);
+      ctx.rotate(this.rigKeySkew);
+      ctx.fillStyle = bothAligned ? "#6df7c0" : !rigOk ? "#ff8864" : "#ffd278";
       ctx.strokeStyle = "#181108";
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(cx - 8, cy - 95);
-      ctx.lineTo(cx + 8, cy - 95);
-      ctx.lineTo(cx, cy - 85);
+      ctx.moveTo(-8, 0);
+      ctx.lineTo(8, 0);
+      ctx.lineTo(0, 12);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
 
       // Live glowing steam stream piercing through both aligned channel slots!
       if (bothAligned) {
