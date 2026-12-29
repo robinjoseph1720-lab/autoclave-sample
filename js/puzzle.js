@@ -214,6 +214,21 @@
       this.toast = null;
     }
 
+    _getSteamFlow() {
+      const a = this.valves[0];
+      const b = this.valves[1];
+      const c = this.valves[2];
+      return {
+        intakePsi: a.values[a.state],
+        boilerPsi: b.values[b.state],
+        reliefPsi: c.values[c.state],
+        intakeLevel: a.state,
+        boilerLevel: b.state,
+        reliefLevel: c.state,
+        totalPsi: this._computeTargetPsi()
+      };
+    }
+
     _computeTargetPsi() {
       let total = BASE_PSI;
       for (const v of this.valves) {
@@ -1281,10 +1296,20 @@
       this.looseGearAngle = lerp(this.looseGearAngle, this.looseGearTargetAngle, Math.min(1, dt * 11));
       this.doorWheelAngle = lerp(this.doorWheelAngle, this.doorWheelTargetAngle, Math.min(1, dt * 10));
 
-      // Spinning gear train once installed
+      // Spinning gear train once installed — physically driven by Valve A intake steam flow!
+      const flow = this._getSteamFlow();
       if (this.gearInstalled) {
-        const speed = (this.cycling ? 2.4 : 0.95) + this.gearBoostVel;
+        const intakeFactor = 0.45 + flow.intakeLevel * 0.72;
+        const speed = (this.cycling ? 2.6 : intakeFactor) + this.gearBoostVel;
         this.gearAngle += dt * speed;
+        if (flow.intakeLevel === 2 && Math.random() < dt * 3.5) {
+          this._emitSteam(205, 258, 1, -0.15, -0.9);
+        }
+      }
+
+      // Live relief chimney venting proportional to Valve C opening
+      if (flow.reliefLevel > 0 && Math.random() < dt * (flow.reliefLevel * 4.2)) {
+        this._emitSteam(552, 66, 1, (Math.random() - 0.5) * 0.25, -1.35);
       }
 
       // Smooth hinged door swing
@@ -1403,84 +1428,132 @@
     }
 
     _renderValveManifold(ctx) {
-      const psi = this._computeTargetPsi();
+      const flow = this._getSteamFlow();
+      const psi = flow.totalPsi;
       const valid = this._isPressureValid();
       const hot = psi > TARGET_PSI_MAX;
+      const pipeColor = hot ? "#f06a52" : valid ? "#58dfb2" : "#67c8d6";
 
-      // Vertical feed pipes from upper header (y=118) down through valves to manifold bar (y=228)
-      const pipeColor = hot ? "#e0644a" : valid ? "#58dfb2" : "#67c8d6";
-      ctx.save();
-      for (const v of this.valves) {
-        // Pipe shadow
-        ctx.strokeStyle = "rgba(0,0,0,0.5)";
-        ctx.lineWidth = 18;
+      const drawLivePipe = (x1, y1, x2, y2, thickness, material, flowSpeed, flowColor, reverseDir = false) => {
+        ctx.save();
+        ctx.lineCap = "round";
+        // Shadow
+        ctx.strokeStyle = "rgba(0,0,0,0.52)";
+        ctx.lineWidth = thickness + 5;
         ctx.beginPath();
-        ctx.moveTo(v.x + 2, 118);
-        ctx.lineTo(v.x + 2, 228);
+        ctx.moveTo(x1 + 2, y1 + 3);
+        ctx.lineTo(x2 + 2, y2 + 3);
         ctx.stroke();
 
-        // Copper pipe body
-        const pg = ctx.createLinearGradient(v.x - 8, 0, v.x + 8, 0);
-        pg.addColorStop(0, "#243b36");
-        pg.addColorStop(0.35, "#a67144");
-        pg.addColorStop(0.7, "#5a3520");
-        pg.addColorStop(1, "#1e120c");
-        ctx.strokeStyle = pg;
-        ctx.lineWidth = 14;
+        // Metallic pipe wall
+        const horiz = Math.abs(y2 - y1) < Math.abs(x2 - x1);
+        const grad = horiz
+          ? ctx.createLinearGradient(0, y1 - thickness / 2, 0, y1 + thickness / 2)
+          : ctx.createLinearGradient(x1 - thickness / 2, 0, x1 + thickness / 2, 0);
+        if (material === "iron") {
+          grad.addColorStop(0, "#1c2022");
+          grad.addColorStop(0.35, "#6b6157");
+          grad.addColorStop(0.7, "#392921");
+          grad.addColorStop(1, "#161210");
+        } else {
+          grad.addColorStop(0, "#243b36");
+          grad.addColorStop(0.35, "#b47c4b");
+          grad.addColorStop(0.7, "#5e3620");
+          grad.addColorStop(1, "#1e120c");
+        }
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = thickness;
         ctx.beginPath();
-        ctx.moveTo(v.x, 118);
-        ctx.lineTo(v.x, 228);
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
         ctx.stroke();
 
-        // Active sight-glass flow streak when valve is open
-        if (v.state > 0) {
-          ctx.strokeStyle = v.id === "valveC" ? "rgba(130, 226, 240, 0.72)" : `${pipeColor}bb`;
-          ctx.lineWidth = 3;
-          ctx.setLineDash([8, 8]);
-          ctx.lineDashOffset = (v.id === "valveC" ? 1 : -1) * this.time * (28 + v.state * 24);
+        // Inner sight-glass steam flow streak
+        if (flowSpeed > 0) {
+          ctx.strokeStyle = flowColor;
+          ctx.lineWidth = Math.max(2.5, thickness * 0.28);
+          ctx.setLineDash([7, 9]);
+          ctx.lineDashOffset = (reverseDir ? 1 : -1) * this.time * flowSpeed;
           ctx.beginPath();
-          ctx.moveTo(v.x, 124);
-          ctx.lineTo(v.x, 224);
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
           ctx.stroke();
           ctx.setLineDash([]);
         }
+        ctx.restore();
+      };
+
+      ctx.save();
+
+      // 1. Overhead Relief Chimney Stack above Valve C (vents steam straight upward!)
+      drawLivePipe(552, 118, 552, 64, 15, "iron", flow.reliefLevel * 38, "rgba(182, 240, 250, 0.85)", true);
+      ctx.fillStyle = "#8a683a";
+      ctx.strokeStyle = "#1c150e";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(540, 58, 24, 9, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      // 2. Branch Pipe: Valve A -> Left Brass Gear Train Drive Cylinder
+      drawLivePipe(232, 228, 205, 228, 12, "copper", flow.intakeLevel * 30, "rgba(255, 214, 118, 0.8)", false);
+      drawLivePipe(205, 228, 205, 264, 12, "copper", flow.intakeLevel * 34, "rgba(255, 214, 118, 0.8)", false);
+
+      // 3. Branch Pipe: Valve C -> Right Cannon Ballast Auxiliary Bleed Line
+      drawLivePipe(552, 228, 716, 228, 10, "iron", flow.reliefLevel * 28, "rgba(130, 226, 240, 0.72)", false);
+
+      // 4. Vertical feed pipes from upper header (y=118) down through each valve
+      for (const v of this.valves) {
+        const isRelief = v.id === "valveC";
+        const spd = v.state > 0 ? 28 + v.state * 28 : 0;
+        const col = isRelief ? "rgba(156, 236, 250, 0.82)" : `${pipeColor}d0`;
+        drawLivePipe(v.x, 118, v.x, 228, 14, "copper", spd, col, isRelief);
       }
 
-      // Horizontal manifold collector running into autoclave top intake (x=456)
-      ctx.strokeStyle = "rgba(0,0,0,0.55)";
-      ctx.lineWidth = 20;
-      ctx.beginPath();
-      ctx.moveTo(222, 231);
-      ctx.lineTo(562, 231);
-      ctx.stroke();
+      // 5. Horizontal main collector manifold running across to autoclave dome
+      drawLivePipe(222, 228, 562, 228, 15, "iron", psi > BASE_PSI ? 22 + psi * 0.65 : 0, `${pipeColor}b8`, false);
 
-      ctx.strokeStyle = "#5a4634";
-      ctx.lineWidth = 15;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(222, 228);
-      ctx.lineTo(562, 228);
-      ctx.stroke();
+      // 6. Autoclave top high-pressure dome drop pipe
+      drawLivePipe(456, 228, 456, 258, 18, "iron", psi > BASE_PSI ? 30 + psi * 0.75 : 0, `${pipeColor}dd`, false);
 
-      // Steam flow feed pipe straight down into autoclave dome
-      ctx.strokeStyle = "#483a2c";
-      ctx.lineWidth = 18;
-      ctx.beginPath();
-      ctx.moveTo(456, 228);
-      ctx.lineTo(456, 258);
-      ctx.stroke();
+      // 7. Inline brass-framed glass sight-windows between valves (zero pipe overlap)
+      const drawSightWindow = (wx, ww, fillFrac, col) => {
+        ctx.fillStyle = "rgba(8, 20, 26, 0.85)";
+        ctx.strokeStyle = "#9c783f";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(wx, 221, ww, 14, 4);
+        ctx.fill();
+        ctx.stroke();
 
-      // Subtle pressure glow inside sight-tube window on manifold
-      ctx.fillStyle = pipeColor;
-      ctx.globalAlpha = 0.35 + (psi / 100) * 0.4;
-      ctx.fillRect(244, 224, 296, 6);
-      ctx.globalAlpha = 1;
+        ctx.fillStyle = col;
+        ctx.globalAlpha = 0.35 + fillFrac * 0.55;
+        ctx.fillRect(wx + 4, 224, Math.max(3, (ww - 8) * clamp(fillFrac, 0, 1)), 8);
+        ctx.globalAlpha = 1;
+      };
+      drawSightWindow(258, 108, psi / 100, pipeColor);
+      drawSightWindow(478, 54, flow.reliefLevel / 2, flow.reliefLevel > 0 ? "#7ee2f2" : "#3a565e");
 
-      // Render 3 clickable handwheel valves
+      // Render 3 interactive handwheel valves with diegetic position arcs
       for (const v of this.valves) {
         const isHovered = this.hover && this.hover.id === v.id;
         ctx.save();
         ctx.translate(v.x, v.y);
+
+        // 3 engraved position pips around valve rim (0 = off, 1 = half, 2 = max/vent)
+        for (let i = 0; i < 3; i++) {
+          const a = -Math.PI / 2 + i * ((Math.PI * 2) / 3);
+          const px = Math.cos(a) * (v.r + 10);
+          const py = Math.sin(a) * (v.r + 10);
+          ctx.fillStyle = i <= v.state && v.state > 0
+            ? (v.id === "valveC" ? "#7ce4f2" : "#ffcb66")
+            : i === 0 && v.state === 0
+              ? "#9eb2b8"
+              : "rgba(120, 148, 156, 0.25)";
+          ctx.beginPath();
+          ctx.arc(px, py, i === v.state ? 4.2 : 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         if (isHovered) {
           ctx.strokeStyle = "rgba(255, 228, 138, 0.85)";
@@ -1505,7 +1578,6 @@
         ctx.arc(0, 0, v.r, 0, Math.PI * 2);
         ctx.stroke();
 
-        // 3 spokes matching 3-position dial
         for (let i = 0; i < 3; i++) {
           const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
           ctx.beginPath();
@@ -1530,19 +1602,20 @@
         ctx.fill();
         ctx.stroke();
 
-        // Crisp engraved value badge underneath wheel
+        // Crisp engraved value + flow direction badge underneath wheel
         const val = v.values[v.state];
-        const txt = val > 0 ? `+${val}` : String(val);
-        ctx.fillStyle = "rgba(8, 22, 28, 0.88)";
-        ctx.strokeStyle = v.state > 0 ? "rgba(232, 198, 122, 0.7)" : "rgba(120, 152, 160, 0.35)";
+        const arrow = v.state === 0 ? "■" : v.id === "valveC" ? "↑" : "↓";
+        const txt = val > 0 ? `${arrow} +${val}` : val < 0 ? `${arrow} ${val}` : "OFF";
+        ctx.fillStyle = "rgba(8, 22, 28, 0.9)";
+        ctx.strokeStyle = v.state > 0 ? "rgba(232, 198, 122, 0.72)" : "rgba(120, 152, 160, 0.35)";
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.roundRect(-24, v.r + 6, 48, 17, 5);
+        ctx.roundRect(-27, v.r + 6, 54, 17, 5);
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = val > 0 ? "#ffd97d" : val < 0 ? "#7ee2f2" : "#9fb2b8";
-        ctx.font = "700 10px Inter, system-ui, sans-serif";
+        ctx.font = "700 9.5px Inter, system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(txt, 0, v.r + 14.5);
