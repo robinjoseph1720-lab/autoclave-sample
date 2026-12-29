@@ -1,0 +1,1633 @@
+(function () {
+  "use strict";
+
+  const WORLD_W = 960;
+  const WORLD_H = 540;
+
+  const TARGET_PSI_MIN = 65;
+  const TARGET_PSI_MAX = 75;
+  const BASE_PSI = 15;
+  const TARGET_BALLAST = 2; // 2 * 60kg = 120kg exact counterbalance
+  const CYCLE_DURATION = 3.8;
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function distToCircle(px, py, cx, cy, r) {
+    return Math.hypot(px - cx, py - cy) <= r;
+  }
+
+  function pointInRect(px, py, x, y, w, h) {
+    return px >= x && px <= x + w && py >= y && py <= y + h;
+  }
+
+  class AutoclavePuzzleRoom {
+    constructor() {
+      this.canvas = document.getElementById("game-canvas");
+      this.shell = document.getElementById("game-shell");
+      this.sound = new window.SoundFX();
+      this.env = new window.GalleonEnvironment(WORLD_W, WORLD_H, { puzzleRoom: true });
+
+      this.ui = {
+        chipGears: document.getElementById("chip-gears"),
+        chipBallast: document.getElementById("chip-ballast"),
+        chipPressure: document.getElementById("chip-pressure"),
+        chipTrays: document.getElementById("chip-trays"),
+        chipCycle: document.getElementById("chip-cycle"),
+        btnReset: document.getElementById("btn-reset"),
+        btnMute: document.getElementById("btn-mute"),
+        btnDebug: document.getElementById("btn-debug"),
+        btnStart: document.getElementById("btn-start"),
+        btnPlayAgain: document.getElementById("btn-play-again"),
+        btnAdmire: document.getElementById("btn-admire"),
+        overlayIntro: document.getElementById("overlay-intro"),
+        overlayWin: document.getElementById("overlay-win"),
+        winTime: document.getElementById("win-time"),
+        winMoves: document.getElementById("win-moves")
+      };
+
+      this.hover = null; // { id, label, x, y }
+      this.cursorWorld = { x: WORLD_W / 2, y: WORLD_H / 2 };
+      this.time = 0;
+      this.shakeTime = 0;
+      this.shakePower = 0;
+      this.toast = null; // { text, color, life, maxLife }
+      this.steamBursts = [];
+      this.sparkles = [];
+
+      this._initState();
+
+      this.engine = new window.GameEngine({
+        canvas: this.canvas,
+        container: this.shell,
+        worldWidth: WORLD_W,
+        worldHeight: WORLD_H,
+        onUpdate: (dt) => this.update(dt),
+        onRenderBackground: (ctx, vp) => this.env.renderBackdrop(ctx, vp),
+        onRender: (ctx) => this.render(ctx),
+        onKeyDown: (code, e) => this._handleKeyDown(code, e)
+      });
+
+      this._bindUI();
+      this._bindPointer();
+      this._syncHUD();
+      this.engine.start();
+    }
+
+    _initState() {
+      this.started = false;
+      this.won = false;
+      this.elapsed = 0;
+      this.moves = 0;
+
+      // 1. Steam Valves (3-position rotary dials: 0, 1, 2)
+      this.valves = [
+        { id: "valveA", label: "Valve A (Intake)", x: 232, y: 184, r: 26, state: 0, values: [0, 20, 40], angle: 0, targetAngle: 0, color: "#b64234" },
+        { id: "valveB", label: "Valve B (Boiler)", x: 392, y: 184, r: 26, state: 1, values: [0, 15, 35], angle: Math.PI * 0.66, targetAngle: Math.PI * 0.66, color: "#b66828" },
+        { id: "valveC", label: "Valve C (Relief)", x: 552, y: 184, r: 26, state: 0, values: [0, -15, -30], angle: 0, targetAngle: 0, color: "#347284" }
+      ];
+      this.displayPsi = this._computeTargetPsi();
+
+      // 2. Brass Gear Train + Loose Pinion
+      this.gearInstalled = false;
+      this.gearAnimating = false;
+      this.gearAnimT = 0;
+      this.gearAngle = 0;
+      this.looseGearPos = { x: 142, y: 466 };
+      this.gearShaftPos = { x: 212, y: 326 };
+
+      // 3. Autoclave Door & Sterilization Cycle
+      this.doorClosed = true;
+      this.doorOpenAmt = 0; // 0 = closed, 1 = fully swung open
+      this.cycling = false;
+      this.cycleProgress = 0;
+      this.sterilized = false;
+      this.cycleBtnPulse = 0;
+
+      // 4. Sealed Trays (3 specimen trays on deck rack)
+      this.trays = [
+        { id: 0, name: "Coral Specimen", rackX: 304, rackY: 472, slotX: 410, slotY: 360, loaded: false, sterile: false, animX: 304, animY: 472, sealColor: "#c8463e" },
+        { id: 1, name: "Clockwork Core", rackX: 402, rackY: 472, slotX: 456, slotY: 360, loaded: false, sterile: false, animX: 402, animY: 472, sealColor: "#d69a38" },
+        { id: 2, name: "Deep-Sea Vial", rackX: 500, rackY: 472, slotX: 502, slotY: 360, loaded: false, sterile: false, animX: 500, animY: 472, sealColor: "#3cb8a6" }
+      ];
+
+      // 5. Cannon Ballast (3 iron cannonballs, need 2 loaded for 120kg balance)
+      this.cannonBalls = [
+        { id: 0, rackX: 682, rackY: 476, slingOffsetX: -24, loaded: false, x: 682, y: 476 },
+        { id: 1, rackX: 744, rackY: 476, slingOffsetX: 0, loaded: false, x: 744, y: 476 },
+        { id: 2, rackX: 806, rackY: 476, slingOffsetX: 24, loaded: false, x: 806, y: 476 }
+      ];
+      this.cannonDrop = 0; // animated vertical drop offset along iron guide track
+      this.scaleTilt = -0.35; // -left heavy, 0 level, +right heavy
+
+      this.steamBursts = [];
+      this.sparkles = [];
+      this.toast = null;
+    }
+
+    _computeTargetPsi() {
+      let total = BASE_PSI;
+      for (const v of this.valves) {
+        total += v.values[v.state];
+      }
+      return clamp(total, 0, 100);
+    }
+
+    _isPressureValid() {
+      const psi = this._computeTargetPsi();
+      return psi >= TARGET_PSI_MIN && psi <= TARGET_PSI_MAX;
+    }
+
+    _loadedTrayCount() {
+      return this.trays.reduce((sum, t) => sum + (t.loaded ? 1 : 0), 0);
+    }
+
+    _loadedBallastCount() {
+      return this.cannonBalls.reduce((sum, b) => sum + (b.loaded ? 1 : 0), 0);
+    }
+
+    _isBallastValid() {
+      return this._loadedBallastCount() === TARGET_BALLAST;
+    }
+
+    _isReadyToCycle() {
+      return (
+        this.gearInstalled &&
+        this._isBallastValid() &&
+        this._isPressureValid() &&
+        this._loadedTrayCount() === 3 &&
+        this.doorClosed &&
+        !this.cycling &&
+        !this.sterilized
+      );
+    }
+
+    _bindUI() {
+      this.ui.btnStart.addEventListener("click", () => {
+        this.sound.unlock();
+        this.started = true;
+        this.ui.overlayIntro.hidden = true;
+        this._showToast("Find the missing brass gear & balance the hold", "#e7c375");
+      });
+
+      this.ui.btnReset.addEventListener("click", () => this.resetRoom());
+      this.ui.btnPlayAgain.addEventListener("click", () => this.resetRoom());
+      this.ui.btnAdmire.addEventListener("click", () => {
+        this.ui.overlayWin.hidden = true;
+      });
+
+      this.ui.btnMute.addEventListener("click", () => {
+        this.sound.unlock();
+        const muted = this.sound.toggleMute();
+        this.ui.btnMute.setAttribute("aria-pressed", String(muted));
+        this.ui.btnMute.textContent = muted ? "OFF" : "SFX";
+      });
+
+      this.ui.btnDebug.addEventListener("click", () => {
+        const on = this.engine.toggleDebug();
+        this.ui.btnDebug.setAttribute("aria-pressed", String(on));
+      });
+    }
+
+    _bindPointer() {
+      this.canvas.addEventListener("pointermove", (e) => {
+        const pt = this.engine.screenToWorld(e.clientX, e.clientY);
+        this.cursorWorld.x = pt.x;
+        this.cursorWorld.y = pt.y;
+        if (this.started && !this.ui.overlayWin.hidden) {
+          this.hover = null;
+          this.canvas.style.cursor = "default";
+          return;
+        }
+        this.hover = this._hitTest(pt.x, pt.y);
+        this.canvas.style.cursor = this.hover ? "pointer" : "default";
+      });
+
+      this.canvas.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        this.sound.unlock();
+        if (!this.started || !this.ui.overlayWin.hidden) return;
+        const pt = this.engine.screenToWorld(e.clientX, e.clientY);
+        const hit = this._hitTest(pt.x, pt.y);
+        if (hit) {
+          this._interact(hit.id);
+        }
+      });
+    }
+
+    _handleKeyDown(code, e) {
+      this.sound.unlock();
+      if (code === "KeyM") {
+        const muted = this.sound.toggleMute();
+        this.ui.btnMute.setAttribute("aria-pressed", String(muted));
+        this.ui.btnMute.textContent = muted ? "OFF" : "SFX";
+      } else if (code === "KeyR") {
+        this.resetRoom();
+      } else if (code === "Backquote" || code === "F3") {
+        if (e) e.preventDefault();
+        const on = this.engine.toggleDebug();
+        this.ui.btnDebug.setAttribute("aria-pressed", String(on));
+      } else if (code === "Enter" && !this.started) {
+        this.started = true;
+        this.ui.overlayIntro.hidden = true;
+      }
+    }
+
+    resetRoom() {
+      this.sound.unlock();
+      this._initState();
+      this.started = true;
+      this.ui.overlayIntro.hidden = true;
+      this.ui.overlayWin.hidden = true;
+      this._syncHUD();
+      this._showToast("Puzzle chamber reset", "#9fdce2");
+    }
+
+    _showToast(text, color = "#e7c375") {
+      this.toast = { text, color, life: 2.4, maxLife: 2.4 };
+    }
+
+    _emitSteam(x, y, count = 10, dirX = 0, dirY = -1) {
+      for (let i = 0; i < count; i++) {
+        this.steamBursts.push({
+          x: x + (Math.random() - 0.5) * 14,
+          y: y + (Math.random() - 0.5) * 10,
+          vx: dirX * (45 + Math.random() * 55) + (Math.random() - 0.5) * 38,
+          vy: dirY * (45 + Math.random() * 60) + (Math.random() - 0.5) * 28,
+          r: 6 + Math.random() * 10,
+          life: 0.7 + Math.random() * 0.7,
+          maxLife: 1.4
+        });
+      }
+    }
+
+    _emitSparkles(x, y, color, count = 14) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const spd = 40 + Math.random() * 120;
+        this.sparkles.push({
+          x,
+          y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd,
+          r: 2 + Math.random() * 2.8,
+          color,
+          life: 0.45 + Math.random() * 0.45,
+          maxLife: 0.9
+        });
+      }
+    }
+
+    _hitTest(px, py) {
+      // 1. Steam Valves
+      for (const v of this.valves) {
+        if (distToCircle(px, py, v.x, v.y, v.r + 6)) {
+          const val = v.values[v.state];
+          const sign = val > 0 ? `+${val}` : String(val);
+          return {
+            id: v.id,
+            label: `${v.label}: ${sign} PSI  (Click to rotate)`,
+            x: v.x,
+            y: v.y - 42
+          };
+        }
+      }
+
+      // 2. Loose Brass Gear on lower-left deck
+      if (!this.gearInstalled && !this.gearAnimating && distToCircle(px, py, this.looseGearPos.x, this.looseGearPos.y, 32)) {
+        return {
+          id: "looseGear",
+          label: "Loose Brass Pinion Gear  (Click to fit on shaft)",
+          x: this.looseGearPos.x + 12,
+          y: this.looseGearPos.y - 40
+        };
+      }
+
+      // 3. Empty Center Shaft on gear train
+      if (!this.gearInstalled && !this.gearAnimating && distToCircle(px, py, this.gearShaftPos.x, this.gearShaftPos.y, 30)) {
+        return {
+          id: "gearShaft",
+          label: "Empty Gear Shaft — Needs Loose Brass Gear",
+          x: this.gearShaftPos.x,
+          y: this.gearShaftPos.y - 46
+        };
+      }
+
+      // 4. Autoclave Cycle Lever/Button
+      if (distToCircle(px, py, 566, 354, 24)) {
+        return {
+          id: "cycleBtn",
+          label: this.sterilized
+            ? "Cycle Complete — Trays Sterilized"
+            : this.cycling
+              ? "Sterilization in progress..."
+              : this._isReadyToCycle()
+                ? "Start Autoclave Cycle  (Click!)"
+                : "Autoclave Cycle  (Locked — check gauges)",
+          x: 566,
+          y: 318
+        };
+      }
+
+      // 5. Loaded Trays inside Open Autoclave Chamber
+      if (this.doorOpenAmt > 0.65 && !this.cycling) {
+        for (const t of this.trays) {
+          if (t.loaded && pointInRect(px, py, t.slotX - 20, t.slotY - 26, 40, 48)) {
+            return {
+              id: `tray_${t.id}`,
+              label: `${t.name} (Click to unload)`,
+              x: t.slotX,
+              y: t.slotY - 40
+            };
+          }
+        }
+      }
+
+      // 6. Autoclave Door
+      if (distToCircle(px, py, 456, 344, 66) && this.doorOpenAmt < 0.45) {
+        return {
+          id: "door",
+          label: this.gearInstalled
+            ? "Autoclave Door (Click to open)"
+            : "Autoclave Door — Locked (Fit missing gear!)",
+          x: 456,
+          y: 266
+        };
+      }
+      // Open door swung to the left rim
+      if (this.doorOpenAmt >= 0.45 && distToCircle(px, py, 378, 344, 42)) {
+        return {
+          id: "door",
+          label: "Autoclave Door (Click to close & clamp)",
+          x: 392,
+          y: 274
+        };
+      }
+
+      // 7. Sealed Trays on deck rack
+      for (const t of this.trays) {
+        if (!t.loaded && pointInRect(px, py, t.rackX - 42, t.rackY - 26, 84, 48)) {
+          return {
+            id: `tray_${t.id}`,
+            label: `${t.name} — Sealed Tray (Click to load)`,
+            x: t.rackX,
+            y: t.rackY - 38
+          };
+        }
+      }
+
+      // 8. Cannonballs (on shot rack OR inside ballast sling)
+      for (const b of this.cannonBalls) {
+        if (distToCircle(px, py, b.x, b.y, 24)) {
+          return {
+            id: `ball_${b.id}`,
+            label: b.loaded
+              ? "Loaded Ballast Shot (60 kg — Click to remove)"
+              : "Iron Cannonball (60 kg — Click to load ballast)",
+            x: b.x,
+            y: b.y - 34
+          };
+        }
+      }
+
+      return null;
+    }
+
+    _interact(id) {
+      if (id.startsWith("valve")) {
+        if (this.cycling) {
+          this.sound.errorBuzz();
+          this._showToast("Valves locked during sterilization cycle!", "#e07a5f");
+          return;
+        }
+        const v = this.valves.find((x) => x.id === id);
+        if (!v) return;
+        v.state = (v.state + 1) % 3;
+        v.targetAngle = v.state * ((Math.PI * 2) / 3);
+        this.moves += 1;
+        this.sound.valveTurn(v.state);
+        this._emitSteam(v.x, v.y - 18, v.id === "valveC" ? 14 : 7, 0, -1);
+
+        const psi = this._computeTargetPsi();
+        if (this._isPressureValid()) {
+          this._showToast(`Pressure balanced: ${psi} PSI (Optimal!)`, "#6be8b8");
+        } else if (psi > TARGET_PSI_MAX) {
+          this._showToast(`Overpressure! ${psi} PSI — open Valve C relief`, "#f27a66");
+          this.shakeTime = 0.14;
+          this.shakePower = 3.5;
+        }
+        this._syncHUD();
+        return;
+      }
+
+      if (id === "looseGear") {
+        this.gearAnimating = true;
+        this.gearAnimT = 0;
+        this.moves += 1;
+        this.sound.gearSnap();
+        this._emitSparkles(this.looseGearPos.x, this.looseGearPos.y, "#f0c869", 10);
+        return;
+      }
+
+      if (id === "gearShaft") {
+        this.sound.errorBuzz();
+        this._showToast("Click the loose brass gear on the left deck", "#f0c869");
+        return;
+      }
+
+      if (id === "door") {
+        if (!this.gearInstalled) {
+          this.sound.errorBuzz();
+          this.shakeTime = 0.12;
+          this.shakePower = 3;
+          this._showToast("Door jammed! Fit the loose brass gear first", "#f0c869");
+          return;
+        }
+        if (this.cycling) {
+          this.sound.errorBuzz();
+          this._showToast("Chamber pressurized — wait for cycle!", "#f27a66");
+          return;
+        }
+        this.doorClosed = !this.doorClosed;
+        this.moves += 1;
+        this.sound.doorLatch(!this.doorClosed);
+        this._emitSteam(456, 344, this.doorClosed ? 6 : 14, 0, -1);
+        this._syncHUD();
+        return;
+      }
+
+      if (id.startsWith("tray_")) {
+        const idx = parseInt(id.split("_")[1], 10);
+        const tray = this.trays[idx];
+        if (!tray) return;
+
+        if (this.cycling) {
+          this.sound.errorBuzz();
+          return;
+        }
+        if (!this.gearInstalled) {
+          this.sound.errorBuzz();
+          this._showToast("Fit the loose brass gear to unlock the autoclave", "#f0c869");
+          return;
+        }
+        if (this.doorClosed) {
+          this.sound.errorBuzz();
+          this._showToast("Open the autoclave door before loading trays", "#89dce3");
+          return;
+        }
+        tray.loaded = !tray.loaded;
+        this.moves += 1;
+        this.sound.trayClink();
+        if (tray.loaded && this._loadedTrayCount() === 3) {
+          this._showToast("All 3 sealed trays loaded! Close & clamp the door", "#6be8b8");
+        }
+        this._syncHUD();
+        return;
+      }
+
+      if (id.startsWith("ball_")) {
+        const idx = parseInt(id.split("_")[1], 10);
+        const ball = this.cannonBalls[idx];
+        if (!ball) return;
+        if (this.cycling) {
+          this.sound.errorBuzz();
+          this._showToast("Ballast locked during cycle!", "#f27a66");
+          return;
+        }
+        ball.loaded = !ball.loaded;
+        this.moves += 1;
+        this.sound.cannonThud(ball.loaded);
+        this.shakeTime = 0.14;
+        this.shakePower = 4.5;
+        this._emitSteam(ball.x, ball.y, 7, 0, -0.8);
+
+        const count = this._loadedBallastCount();
+        if (count === TARGET_BALLAST) {
+          this._showToast("Cannon ballast LEVEL at 120 kg!", "#6be8b8");
+        } else if (count > TARGET_BALLAST) {
+          this._showToast("Over-ballast (180 kg)! Remove 1 cannonball", "#f27a66");
+        }
+        this._syncHUD();
+        return;
+      }
+
+      if (id === "cycleBtn") {
+        if (this.sterilized || this.cycling) return;
+        if (!this.gearInstalled) {
+          this.sound.errorBuzz();
+          this._showToast("Step missing: Fit the loose brass gear", "#f0c869");
+        } else if (this._loadedTrayCount() < 3) {
+          this.sound.errorBuzz();
+          this._showToast(`Load all 3 sealed trays (${this._loadedTrayCount()}/3)`, "#89dce3");
+        } else if (!this.doorClosed) {
+          this.sound.errorBuzz();
+          this._showToast("Close & clamp the autoclave door first", "#89dce3");
+        } else if (!this._isBallastValid()) {
+          this.sound.errorBuzz();
+          this._showToast("Balance cannon ballast to 120 kg (2 shot)", "#f2a966");
+        } else if (!this._isPressureValid()) {
+          this.sound.errorBuzz();
+          this._showToast("Adjust steam valves to 65–75 PSI", "#f27a66");
+        } else {
+          this.cycling = true;
+          this.cycleProgress = 0;
+          this.moves += 1;
+          this.sound.cycleStart();
+          this.shakeTime = 0.25;
+          this.shakePower = 5;
+          this._emitSteam(456, 250, 22, 0, -1.2);
+          this._showToast("Autoclave pressurized — sterilizing sealed trays...", "#ffd97a");
+          this._syncHUD();
+        }
+      }
+    }
+
+    _syncHUD() {
+      const setChip = (el, ok, text) => {
+        el.classList.toggle("done", ok);
+        if (text) el.textContent = text;
+      };
+      const trays = this._loadedTrayCount();
+      const balls = this._loadedBallastCount();
+      const psi = this._computeTargetPsi();
+
+      setChip(this.ui.chipGears, this.gearInstalled, this.gearInstalled ? "Gears OK" : "Gears");
+      setChip(this.ui.chipBallast, this._isBallastValid(), `Ballast ${balls * 60}kg`);
+      setChip(this.ui.chipPressure, this._isPressureValid(), `${psi} PSI`);
+      setChip(this.ui.chipTrays, trays === 3 && this.doorClosed, `Trays ${trays}/3`);
+      setChip(this.ui.chipCycle, this.sterilized, this.sterilized ? "Complete" : this.cycling ? "Cycling" : "Cycle");
+    }
+
+    update(dt) {
+      this.time += dt;
+      this.env.update(dt);
+
+      if (this.started && !this.won) {
+        this.elapsed += dt;
+      }
+
+      if (this.shakeTime > 0) {
+        this.shakeTime = Math.max(0, this.shakeTime - dt);
+      }
+
+      if (this.toast) {
+        this.toast.life -= dt;
+        if (this.toast.life <= 0) this.toast = null;
+      }
+
+      // Smooth valve rotation & pressure needle spring
+      for (const v of this.valves) {
+        v.angle = lerp(v.angle, v.targetAngle, Math.min(1, dt * 11));
+      }
+      const targetPsi = this._computeTargetPsi();
+      this.displayPsi = lerp(this.displayPsi, targetPsi, Math.min(1, dt * 6));
+
+      // Loose brass gear flying onto shaft
+      if (this.gearAnimating) {
+        this.gearAnimT += dt * 2.4;
+        if (this.gearAnimT >= 1) {
+          this.gearAnimating = false;
+          this.gearInstalled = true;
+          this.sound.gearSnap();
+          this.shakeTime = 0.16;
+          this.shakePower = 4;
+          this._emitSparkles(this.gearShaftPos.x, this.gearShaftPos.y, "#f0c869", 18);
+          this._showToast("Gear train meshed! Autoclave door unlocked", "#6be8b8");
+          this._syncHUD();
+        }
+      }
+
+      // Spinning gear train once installed
+      if (this.gearInstalled) {
+        const speed = this.cycling ? 2.4 : 0.95;
+        this.gearAngle += dt * speed;
+      }
+
+      // Smooth hinged door swing
+      const targetOpen = this.doorClosed ? 0 : 1;
+      this.doorOpenAmt = lerp(this.doorOpenAmt, targetOpen, Math.min(1, dt * 7.5));
+
+      // Smooth tray movement between deck rack & autoclave interior
+      for (const t of this.trays) {
+        const tx = t.loaded ? t.slotX : t.rackX;
+        const ty = t.loaded ? t.slotY : t.rackY;
+        t.animX = lerp(t.animX, tx, Math.min(1, dt * 10));
+        t.animY = lerp(t.animY, ty, Math.min(1, dt * 10));
+      }
+
+      // Smooth cannon ballast drop & balance scale tilt
+      const bCount = this._loadedBallastCount();
+      const targetDrop = bCount * 16;
+      this.cannonDrop = lerp(this.cannonDrop, targetDrop, Math.min(1, dt * 6));
+      const targetTilt = (bCount - TARGET_BALLAST) * 0.22;
+      this.scaleTilt = lerp(this.scaleTilt, targetTilt, Math.min(1, dt * 5));
+
+      for (const b of this.cannonBalls) {
+        const tx = b.loaded ? 776 + b.slingOffsetX : b.rackX;
+        const ty = b.loaded ? 391 + this.cannonDrop : b.rackY;
+        b.x = lerp(b.x, tx, Math.min(1, dt * 10));
+        b.y = lerp(b.y, ty, Math.min(1, dt * 10));
+      }
+
+      // Overpressure steam vent warning
+      if (targetPsi > TARGET_PSI_MAX && Math.random() < dt * 8) {
+        this._emitSteam(568, 224, 1, 0, -1);
+      }
+
+      // Active Sterilization Cycle
+      if (this.cycling) {
+        this.cycleProgress += dt / CYCLE_DURATION;
+        if (Math.random() < dt * 16) {
+          this._emitSteam(456, 248, 2, (Math.random() - 0.5) * 0.4, -1.1);
+        }
+        this.shakeTime = Math.max(this.shakeTime, 0.04);
+        this.shakePower = 2.0;
+
+        if (this.cycleProgress >= 1) {
+          this.cycling = false;
+          this.cycleProgress = 1;
+          this.sterilized = true;
+          this.won = true;
+          this.doorClosed = false;
+          for (const t of this.trays) t.sterile = true;
+          this.sound.victory();
+          this._emitSparkles(456, 344, "#72f5c0", 30);
+          this._emitSteam(456, 250, 26, 0, -1.2);
+          this._syncHUD();
+
+          this.ui.winTime.textContent = `${this.elapsed.toFixed(1)}s`;
+          this.ui.winMoves.textContent = String(this.moves);
+          this.ui.overlayWin.hidden = false;
+        }
+      }
+
+      this.cycleBtnPulse += dt * 4;
+
+      // Update steam bursts & sparkles
+      for (let i = this.steamBursts.length - 1; i >= 0; i--) {
+        const s = this.steamBursts[i];
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vx *= 0.96;
+        s.vy *= 0.97;
+        s.r += dt * 18;
+        s.life -= dt;
+        if (s.life <= 0) this.steamBursts.splice(i, 1);
+      }
+
+      for (let i = this.sparkles.length - 1; i >= 0; i--) {
+        const sp = this.sparkles[i];
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.vx *= 0.93;
+        sp.vy *= 0.93;
+        sp.life -= dt;
+        if (sp.life <= 0) this.sparkles.splice(i, 1);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // RENDERING
+    // ------------------------------------------------------------------
+    render(ctx) {
+      ctx.save();
+      if (this.shakeTime > 0) {
+        const m = this.shakePower;
+        ctx.translate((Math.random() - 0.5) * m * 2, (Math.random() - 0.5) * m * 2);
+      }
+
+      // 1. Sunken galleon wooden interior & underwater lighting
+      this.env.renderInterior(ctx);
+
+      // 2. Interactive Puzzle Stations
+      this._renderValveManifold(ctx);
+      this._renderGearTrain(ctx);
+      this._renderCannonBallast(ctx);
+      this._renderAutoclave(ctx);
+      this._renderTrayRack(ctx);
+      this._renderLooseGear(ctx);
+      this._renderSteamBursts(ctx);
+      this._renderSparkles(ctx);
+
+      // 3. Foreground depth vignette
+      this.env.renderForeground(ctx);
+
+      // 4. Diegetic hover tooltip & floating feedback toast
+      this._renderHoverTooltip(ctx);
+      this._renderToast(ctx);
+
+      ctx.restore();
+    }
+
+    _renderValveManifold(ctx) {
+      const psi = this._computeTargetPsi();
+      const valid = this._isPressureValid();
+      const hot = psi > TARGET_PSI_MAX;
+
+      // Vertical feed pipes from upper header (y=118) down through valves to manifold bar (y=228)
+      const pipeColor = hot ? "#e0644a" : valid ? "#58dfb2" : "#67c8d6";
+      ctx.save();
+      for (const v of this.valves) {
+        // Pipe shadow
+        ctx.strokeStyle = "rgba(0,0,0,0.5)";
+        ctx.lineWidth = 18;
+        ctx.beginPath();
+        ctx.moveTo(v.x + 2, 118);
+        ctx.lineTo(v.x + 2, 228);
+        ctx.stroke();
+
+        // Copper pipe body
+        const pg = ctx.createLinearGradient(v.x - 8, 0, v.x + 8, 0);
+        pg.addColorStop(0, "#243b36");
+        pg.addColorStop(0.35, "#a67144");
+        pg.addColorStop(0.7, "#5a3520");
+        pg.addColorStop(1, "#1e120c");
+        ctx.strokeStyle = pg;
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.moveTo(v.x, 118);
+        ctx.lineTo(v.x, 228);
+        ctx.stroke();
+
+        // Active sight-glass flow streak when valve is open
+        if (v.state > 0) {
+          ctx.strokeStyle = v.id === "valveC" ? "rgba(130, 226, 240, 0.72)" : `${pipeColor}bb`;
+          ctx.lineWidth = 3;
+          ctx.setLineDash([8, 8]);
+          ctx.lineDashOffset = (v.id === "valveC" ? 1 : -1) * this.time * (28 + v.state * 24);
+          ctx.beginPath();
+          ctx.moveTo(v.x, 124);
+          ctx.lineTo(v.x, 224);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      // Horizontal manifold collector running into autoclave top intake (x=456)
+      ctx.strokeStyle = "rgba(0,0,0,0.55)";
+      ctx.lineWidth = 20;
+      ctx.beginPath();
+      ctx.moveTo(222, 231);
+      ctx.lineTo(562, 231);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#5a4634";
+      ctx.lineWidth = 15;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(222, 228);
+      ctx.lineTo(562, 228);
+      ctx.stroke();
+
+      // Steam flow feed pipe straight down into autoclave dome
+      ctx.strokeStyle = "#483a2c";
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.moveTo(456, 228);
+      ctx.lineTo(456, 258);
+      ctx.stroke();
+
+      // Subtle pressure glow inside sight-tube window on manifold
+      ctx.fillStyle = pipeColor;
+      ctx.globalAlpha = 0.35 + (psi / 100) * 0.4;
+      ctx.fillRect(244, 224, 296, 6);
+      ctx.globalAlpha = 1;
+
+      // Render 3 clickable handwheel valves
+      for (const v of this.valves) {
+        const isHovered = this.hover && this.hover.id === v.id;
+        ctx.save();
+        ctx.translate(v.x, v.y);
+
+        if (isHovered) {
+          ctx.strokeStyle = "rgba(255, 228, 138, 0.85)";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, v.r + 7, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Rotating spoked valve wheel
+        ctx.save();
+        ctx.rotate(v.angle);
+        ctx.strokeStyle = "rgba(0,0,0,0.5)";
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(2, 3, v.r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = v.color;
+        ctx.lineWidth = 5.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, v.r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 3 spokes matching 3-position dial
+        for (let i = 0; i < 3; i++) {
+          const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a) * v.r, Math.sin(a) * v.r);
+          ctx.stroke();
+        }
+
+        // Brass pointer tab
+        ctx.fillStyle = "#f2cf7c";
+        ctx.beginPath();
+        ctx.arc(0, -v.r, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // Center brass nut
+        ctx.fillStyle = "#c89d4f";
+        ctx.strokeStyle = "#2b1d0c";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Crisp engraved value badge underneath wheel
+        const val = v.values[v.state];
+        const txt = val > 0 ? `+${val}` : String(val);
+        ctx.fillStyle = "rgba(8, 22, 28, 0.88)";
+        ctx.strokeStyle = v.state > 0 ? "rgba(232, 198, 122, 0.7)" : "rgba(120, 152, 160, 0.35)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(-24, v.r + 6, 48, 17, 5);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = val > 0 ? "#ffd97d" : val < 0 ? "#7ee2f2" : "#9fb2b8";
+        ctx.font = "700 10px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, 0, v.r + 14.5);
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    _drawToothedGear(ctx, x, y, radius, teeth, angle, color, rimColor) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+
+      // Shadow
+      ctx.fillStyle = "rgba(0,0,0,0.45)";
+      ctx.beginPath();
+      ctx.arc(2, 4, radius + 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      const outerR = radius + 6;
+      const innerR = radius - 3;
+      ctx.fillStyle = color;
+      ctx.strokeStyle = "#24190c";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i < teeth; i++) {
+        const a0 = (i / teeth) * Math.PI * 2;
+        const a1 = a0 + (0.28 / teeth) * Math.PI * 2;
+        const a2 = a0 + (0.5 / teeth) * Math.PI * 2;
+        const a3 = a0 + (0.78 / teeth) * Math.PI * 2;
+        if (i === 0) ctx.moveTo(Math.cos(a0) * innerR, Math.sin(a0) * innerR);
+        else ctx.lineTo(Math.cos(a0) * innerR, Math.sin(a0) * innerR);
+        ctx.lineTo(Math.cos(a1) * outerR, Math.sin(a1) * outerR);
+        ctx.lineTo(Math.cos(a2) * outerR, Math.sin(a2) * outerR);
+        ctx.lineTo(Math.cos(a3) * innerR, Math.sin(a3) * innerR);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner web cutouts
+      ctx.fillStyle = "#1d2224";
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * (radius * 0.52), Math.sin(a) * (radius * 0.52), radius * 0.19, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Hub
+      ctx.fillStyle = rimColor;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    _renderGearTrain(ctx) {
+      ctx.save();
+      // Bolted iron gear mounting plate
+      ctx.fillStyle = "rgba(4, 10, 14, 0.58)";
+      ctx.beginPath();
+      ctx.roundRect(114, 266, 190, 128, 14);
+      ctx.fill();
+
+      const plate = ctx.createLinearGradient(0, 260, 0, 392);
+      plate.addColorStop(0, "#3a322c");
+      plate.addColorStop(1, "#1e1a18");
+      ctx.fillStyle = plate;
+      ctx.strokeStyle = "#6e5132";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(110, 262, 190, 128, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      // Horizontal drive rod linking output gear right into autoclave door lock
+      ctx.fillStyle = this.gearInstalled ? "#66d9a8" : "#704a34";
+      ctx.fillRect(284, 321, 64, 10);
+      ctx.strokeStyle = "#1e150e";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(284, 321, 64, 10);
+
+      // Left Drive Gear
+      this._drawToothedGear(ctx, 158, 326, 30, 12, this.gearAngle * 0.85, "#a67936", "#d8b468");
+
+      // Right Output Gear
+      this._drawToothedGear(ctx, 262, 326, 26, 10, this.gearAngle * 1.0, "#8f6a33", "#c8a356");
+
+      // Center Shaft (empty or filled with snapped pinion)
+      if (this.gearInstalled) {
+        this._drawToothedGear(ctx, 212, 326, 22, 9, -this.gearAngle * 1.15, "#d8ac54", "#ffe08c");
+      } else {
+        const pulse = 0.45 + 0.55 * Math.sin(this.time * 4.5);
+        ctx.strokeStyle = `rgba(240, 200, 105, ${pulse.toFixed(3)})`;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.arc(212, 326, 24, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = "#5a4632";
+        ctx.beginPath();
+        ctx.arc(212, 326, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Plate title label
+      ctx.fillStyle = this.gearInstalled ? "#76e8ba" : "#d8bc7f";
+      ctx.font = "700 10px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(this.gearInstalled ? "LOCK DRIVE: ENGAGED" : "LOCK DRIVE: MISSING GEAR", 205, 282);
+
+      ctx.restore();
+    }
+
+    _renderLooseGear(ctx) {
+      if (this.gearInstalled) return;
+
+      let gx = this.looseGearPos.x;
+      let gy = this.looseGearPos.y;
+      let rot = Math.sin(this.time * 1.4) * 0.08;
+
+      if (this.gearAnimating) {
+        const t = clamp(this.gearAnimT, 0, 1);
+        const ease = 1 - Math.pow(1 - t, 3);
+        gx = lerp(this.looseGearPos.x, this.gearShaftPos.x, ease);
+        gy = lerp(this.looseGearPos.y, this.gearShaftPos.y, ease) - Math.sin(t * Math.PI) * 70;
+        rot = t * Math.PI * 2;
+      }
+
+      const isHovered = this.hover && this.hover.id === "looseGear";
+      if (!this.gearAnimating) {
+        // Subtle pulsing discovery ring on wooden deck
+        const pulse = 0.3 + 0.35 * Math.sin(this.time * 3.8);
+        ctx.strokeStyle = isHovered ? "rgba(255, 232, 138, 0.95)" : `rgba(240, 200, 105, ${pulse.toFixed(3)})`;
+        ctx.lineWidth = isHovered ? 3 : 2;
+        ctx.beginPath();
+        ctx.arc(gx, gy, 31 + (isHovered ? 2 : Math.sin(this.time * 3.8) * 3), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      this._drawToothedGear(ctx, gx, gy, 22, 9, rot, "#e0b356", "#ffe396");
+    }
+
+    _renderAutoclave(ctx) {
+      const x = 342;
+      const y = 256;
+      const w = 256;
+      const h = 160;
+      const cx = 456;
+      const cy = 344;
+
+      ctx.save();
+      // Heavy ground shadow
+      ctx.fillStyle = "rgba(2, 8, 12, 0.65)";
+      ctx.beginPath();
+      ctx.ellipse(x + w * 0.5, y + h + 14, w * 0.54, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Heavy bolted oak cradle feet
+      ctx.fillStyle = "#2d2015";
+      ctx.strokeStyle = "#120c08";
+      ctx.lineWidth = 2;
+      ctx.fillRect(x + 28, y + h - 8, 36, 22);
+      ctx.strokeRect(x + 28, y + h - 8, 36, 22);
+      ctx.fillRect(x + w - 64, y + h - 8, 36, 22);
+      ctx.strokeRect(x + w - 64, y + h - 8, 36, 22);
+
+      // Main cylindrical autoclave steel/brass body
+      const body = ctx.createLinearGradient(0, y, 0, y + h);
+      body.addColorStop(0, "#313c3e");
+      body.addColorStop(0.18, "#6f5d47");
+      body.addColorStop(0.45, "#463729");
+      body.addColorStop(0.82, "#241c17");
+      body.addColorStop(1, "#14100d");
+      ctx.fillStyle = body;
+      ctx.strokeStyle = "#8f6b3c";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 26);
+      ctx.fill();
+      ctx.stroke();
+
+      // Riveted outer brass frame seam
+      for (let rx = x + 28; rx <= x + w - 28; rx += 32) {
+        ctx.fillStyle = "#b79150";
+        ctx.beginPath();
+        ctx.arc(rx, y + 10, 2.2, 0, Math.PI * 2);
+        ctx.arc(rx, y + h - 10, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 3 Status Indicator Lamps across top-left bezel
+      const lamps = [
+        { label: "GEAR", ok: this.gearInstalled, lx: x + 36 },
+        { label: "BAL", ok: this._isBallastValid(), lx: x + 80 },
+        { label: "PSI", ok: this._isPressureValid(), lx: x + 124 }
+      ];
+      for (const lp of lamps) {
+        ctx.fillStyle = lp.ok ? "#5af0b4" : "#b83d32";
+        ctx.beginPath();
+        ctx.arc(lp.lx, y + 26, 6, 0, Math.PI * 2);
+        ctx.fill();
+        if (lp.ok) {
+          ctx.fillStyle = "rgba(90, 240, 180, 0.35)";
+          ctx.beginPath();
+          ctx.arc(lp.lx, y + 26, 12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.strokeStyle = "#1b140d";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(lp.lx, y + 26, 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = "#d9cba8";
+        ctx.font = "700 8px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(lp.label, lp.lx, y + 40);
+      }
+
+      // Mounted Brass Pressure Gauge (top-right corner)
+      this._renderPressureGauge(ctx, 566, 256, 30);
+
+      // Recessed Autoclave Chamber interior behind door
+      ctx.fillStyle = "#08141a";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Warm boiling chamber glow when cycling / sterilized
+      if (this.cycling || this.sterilized) {
+        const gCol = this.sterilized ? "rgba(86, 242, 182, 0.42)" : "rgba(255, 190, 74, 0.5)";
+        const chGlow = ctx.createRadialGradient(cx, cy, 8, cx, cy, 62);
+        chGlow.addColorStop(0, gCol);
+        chGlow.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = chGlow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Internal stainless tray shelf bar
+      ctx.fillStyle = "#4d595c";
+      ctx.fillRect(cx - 56, cy + 20, 112, 6);
+
+      // Render loaded trays INSIDE the chamber!
+      for (const t of this.trays) {
+        if (t.loaded) {
+          this._drawSingleTray(ctx, t, true);
+        }
+      }
+
+      // Hinged circular autoclave door (compresses horizontally on left hinge when swinging open!)
+      ctx.save();
+      const hingeX = cx - 64;
+      const scaleX = lerp(1, -0.26, this.doorOpenAmt);
+      ctx.translate(hingeX, cy);
+      ctx.scale(scaleX, 1);
+      ctx.translate(64, 0);
+
+      const isDoorHovered = this.hover && this.hover.id === "door";
+      const doorGrad = ctx.createRadialGradient(-16, -18, 6, 0, 0, 68);
+      doorGrad.addColorStop(0, "#d4ad64");
+      doorGrad.addColorStop(0.5, "#7e5e32");
+      doorGrad.addColorStop(1, "#332518");
+      ctx.fillStyle = doorGrad;
+      ctx.strokeStyle = isDoorHovered ? "#fff0a8" : "#1f160d";
+      ctx.lineWidth = isDoorHovered ? 3.5 : 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 64, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Door rivets
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2;
+        ctx.fillStyle = "#e8cb84";
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 53, Math.sin(a) * 53, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Center glass inspection viewport on door
+      const vpCol = this.sterilized ? "#72f5c0" : this.cycling ? "#ffcf66" : "#226878";
+      const vpGlow = ctx.createRadialGradient(-5, -5, 2, 0, 0, 26);
+      vpGlow.addColorStop(0, this.cycling || this.sterilized ? "#ffffff" : "#62c8d8");
+      vpGlow.addColorStop(0.6, vpCol);
+      vpGlow.addColorStop(1, "#0b222a");
+      ctx.fillStyle = vpGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#3f2e1c";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Sterilization cycle circular progress arc around door viewport
+      if (this.cycling) {
+        ctx.strokeStyle = "#ffe28a";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, 34, -Math.PI / 2, -Math.PI / 2 + this.cycleProgress * Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Outer chamber rim ring
+      ctx.strokeStyle = this.gearInstalled ? "#9e8146" : "#5c4234";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 65, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // CYCLE Start Plunger Button (right side of autoclave)
+      const ready = this._isReadyToCycle();
+      const btnHover = this.hover && this.hover.id === "cycleBtn";
+      const btnPulse = 0.5 + 0.5 * Math.sin(this.cycleBtnPulse);
+
+      if (ready) {
+        ctx.fillStyle = `rgba(90, 240, 180, ${(0.28 + btnPulse * 0.34).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(566, 354, 29, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = this.sterilized ? "#34c78d" : ready ? "#5af0b4" : this.cycling ? "#e0a538" : "#5c4636";
+      ctx.strokeStyle = btnHover ? "#ffffff" : "#22180e";
+      ctx.lineWidth = btnHover ? 3 : 2;
+      ctx.beginPath();
+      ctx.arc(566, 354, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = ready || this.sterilized ? "#082419" : "#efe0be";
+      ctx.font = "800 8.5px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(this.sterilized ? "DONE" : this.cycling ? "RUN" : "CYCLE", 566, 354);
+
+      ctx.restore();
+    }
+
+    _renderPressureGauge(ctx, cx, cy, r) {
+      ctx.save();
+      ctx.fillStyle = "#b58d48";
+      ctx.strokeStyle = "#1d150c";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const face = ctx.createRadialGradient(cx, cy - 5, 3, cx, cy, r);
+      face.addColorStop(0, "#e6dfc6");
+      face.addColorStop(1, "#8c8468");
+      ctx.fillStyle = face;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Arc angles: 0 PSI at 0.78*PI, 100 PSI at 2.22*PI (sweep = 1.44*PI)
+      const valToAng = (v) => Math.PI * 0.78 + (clamp(v, 0, 100) / 100) * Math.PI * 1.44;
+
+      // Green sweet-spot arc (65–75 PSI)
+      ctx.strokeStyle = "#22b87c";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 6, valToAng(TARGET_PSI_MIN), valToAng(TARGET_PSI_MAX));
+      ctx.stroke();
+
+      // Red overpressure danger arc (80–100 PSI)
+      ctx.strokeStyle = "#c9382b";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 6, valToAng(80), valToAng(100));
+      ctx.stroke();
+
+      // Tick marks
+      ctx.strokeStyle = "#2c241c";
+      ctx.lineWidth = 1.4;
+      for (let v = 0; v <= 100; v += 10) {
+        const a = valToAng(v);
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * (r - 10), cy + Math.sin(a) * (r - 10));
+        ctx.lineTo(cx + Math.cos(a) * (r - 3), cy + Math.sin(a) * (r - 3));
+        ctx.stroke();
+      }
+
+      // Live needle with subtle mechanical jitter
+      const jitter = this.cycling
+        ? Math.sin(this.time * 28) * 1.4
+        : this._computeTargetPsi() > TARGET_PSI_MAX
+          ? Math.sin(this.time * 22) * 1.9
+          : Math.sin(this.time * 3.5) * 0.45;
+      const na = valToAng(this.displayPsi + jitter);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(na);
+      ctx.strokeStyle = "#911e16";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-6, 0);
+      ctx.lineTo(r - 5, 0);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = "#261d14";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Digital crisp PSI readout below gauge bezel
+      ctx.fillStyle = "rgba(8, 22, 28, 0.9)";
+      ctx.beginPath();
+      ctx.roundRect(cx - 24, cy + r - 2, 48, 15, 4);
+      ctx.fill();
+      ctx.fillStyle = this._isPressureValid() ? "#68f0b8" : this._computeTargetPsi() > TARGET_PSI_MAX ? "#ff7d6b" : "#f0d48c";
+      ctx.font = "700 9.5px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`${Math.round(this._computeTargetPsi())} PSI`, cx, cy + r + 5.5);
+
+      ctx.restore();
+    }
+
+    _renderTrayRack(ctx) {
+      ctx.save();
+      // Foreground wooden workbench shelf for the 3 sealed trays
+      ctx.fillStyle = "rgba(2, 8, 12, 0.55)";
+      ctx.fillRect(246, 496, 314, 14);
+
+      const bench = ctx.createLinearGradient(0, 446, 0, 504);
+      bench.addColorStop(0, "#59422b");
+      bench.addColorStop(0.3, "#3e2c1c");
+      bench.addColorStop(1, "#22170f");
+      ctx.fillStyle = bench;
+      ctx.strokeStyle = "#17100a";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(244, 448, 316, 52, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#cbb588";
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("SEALED SPECIMEN TRAYS", 402, 441);
+
+      // Draw trays sitting on the rack
+      for (const t of this.trays) {
+        if (!t.loaded) {
+          this._drawSingleTray(ctx, t, false);
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawSingleTray(ctx, t, insideChamber) {
+      const hovered = this.hover && this.hover.id === `tray_${t.id}`;
+      ctx.save();
+      ctx.translate(t.animX, t.animY);
+
+      const w = insideChamber ? 34 : 74;
+      const h = insideChamber ? 38 : 34;
+
+      if (hovered) {
+        ctx.strokeStyle = "rgba(255, 232, 138, 0.9)";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(-w / 2 - 4, -h / 2 - 4, w + 8, h + 8, 8);
+        ctx.stroke();
+      }
+
+      // Riveted brass tray pan
+      ctx.fillStyle = t.sterile ? "#367d65" : "#82663c";
+      ctx.strokeStyle = "#24190c";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-w / 2, -h / 2, w, h, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner dark glass lid
+      ctx.fillStyle = t.sterile ? "#72f5c0" : "#1f3e46";
+      ctx.fillRect(-w / 2 + 5, -h / 2 + 5, w - 10, h - 10);
+
+      // Seal wax badge / clamp latch
+      ctx.fillStyle = t.sterile ? "#f0fff7" : t.sealColor;
+      ctx.beginPath();
+      ctx.arc(0, 0, insideChamber ? 6 : 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#24190c";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    _renderCannonBallast(ctx) {
+      const drop = this.cannonDrop;
+      const balanced = this._isBallastValid();
+      const loadedCount = this._loadedBallastCount();
+
+      ctx.save();
+
+      // 1. Iron vertical guide rails on right bulkhead
+      ctx.strokeStyle = "#3c3228";
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(716, 224);
+      ctx.lineTo(716, 424);
+      ctx.moveTo(836, 224);
+      ctx.lineTo(836, 424);
+      ctx.stroke();
+
+      // 2. Pulley chain running from overhead beam down to cannon carriage
+      ctx.strokeStyle = "#4d433b";
+      ctx.lineWidth = 4;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(776, 118);
+      ctx.lineTo(776, 300 + drop);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Overhead brass pulley wheel
+      ctx.fillStyle = "#a68142";
+      ctx.strokeStyle = "#21170c";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(776, 152, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 3. Wall-mounted Brass Balance Beam Scale
+      ctx.save();
+      ctx.translate(776, 206);
+      ctx.fillStyle = "rgba(8, 22, 28, 0.9)";
+      ctx.strokeStyle = balanced ? "#5af0b4" : "#9c783e";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-62, -26, 124, 52, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      // Tilting spirit/balance beam
+      ctx.save();
+      ctx.rotate(this.scaleTilt);
+      ctx.strokeStyle = balanced ? "#5af0b4" : "#e3bc6e";
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-40, 2);
+      ctx.lineTo(40, 2);
+      ctx.stroke();
+      ctx.fillStyle = balanced ? "#5af0b4" : "#e3bc6e";
+      ctx.beginPath();
+      ctx.arc(-40, 2, 4, 0, Math.PI * 2);
+      ctx.arc(40, 2, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = balanced ? "#68f0b8" : loadedCount > TARGET_BALLAST ? "#ff7d6b" : "#f0d48c";
+      ctx.font = "700 9.5px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        balanced ? "120 / 120 kg LEVEL" : `${loadedCount * 60} / 120 kg`,
+        0,
+        -12
+      );
+      ctx.fillStyle = "#b7c8ca";
+      ctx.font = "600 8px Inter, system-ui, sans-serif";
+      ctx.fillText("BALLAST TRIM", 0, 17);
+      ctx.restore();
+
+      // 4. Submerged Cast-Iron Naval Cannon on Wheeled Oak Carriage (shifts vertically with ballast!)
+      ctx.save();
+      ctx.translate(776, 336 + drop);
+
+      // Heavy cast-iron naval cannon barrel pointing left
+      const barGrad = ctx.createLinearGradient(0, -24, 0, 24);
+      barGrad.addColorStop(0, "#4a4f52");
+      barGrad.addColorStop(0.35, "#2b2f33");
+      barGrad.addColorStop(0.75, "#191c1e");
+      barGrad.addColorStop(1, "#0e1012");
+      ctx.fillStyle = barGrad;
+      ctx.strokeStyle = "#5c3b28";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-66, -12);
+      ctx.lineTo(48, -22);
+      ctx.lineTo(54, 0);
+      ctx.lineTo(48, 22);
+      ctx.lineTo(-66, 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Muzzle ring & rust collars
+      ctx.fillStyle = "#6e4429";
+      ctx.fillRect(-68, -15, 8, 30);
+      ctx.fillRect(-16, -18, 8, 36);
+      ctx.fillRect(22, -21, 8, 42);
+
+      // Rear cascabel knob
+      ctx.fillStyle = "#2b2f33";
+      ctx.beginPath();
+      ctx.arc(60, 0, 8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Oak gun carriage cradle under barrel
+      ctx.fillStyle = "#4d3621";
+      ctx.strokeStyle = "#17100a";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-48, 12, 96, 26, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Carriage wooden truck wheels
+      for (const wx of [-32, 32]) {
+        ctx.fillStyle = "#2e2014";
+        ctx.beginPath();
+        ctx.arc(wx, 40, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Hanging iron ballast sling underneath carriage
+      ctx.strokeStyle = balanced ? "#5af0b4" : "#876e4b";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(-40, 42, 80, 26, 8);
+      ctx.stroke();
+      ctx.restore();
+
+      // 5. Lower-right wooden Shot Rack holding un-loaded iron cannonballs
+      ctx.fillStyle = "#3a2818";
+      ctx.strokeStyle = "#17100a";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(646, 464, 198, 34, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#cbb588";
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("CANNON BALLAST RACK (60 kg ea)", 745, 456);
+
+      // Render interactive iron cannonballs
+      for (const b of this.cannonBalls) {
+        const hovered = this.hover && this.hover.id === `ball_${b.id}`;
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        if (hovered) {
+          ctx.strokeStyle = "rgba(255, 232, 138, 0.92)";
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, 21, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        const g = ctx.createRadialGradient(-5, -6, 2, 0, 0, 17);
+        g.addColorStop(0, "#757d82");
+        g.addColorStop(0.5, "#33393d");
+        g.addColorStop(1, "#121517");
+        ctx.fillStyle = g;
+        ctx.strokeStyle = b.loaded && balanced ? "#5af0b4" : "#5c4230";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    _renderSteamBursts(ctx) {
+      ctx.save();
+      for (const s of this.steamBursts) {
+        const a = clamp(s.life / s.maxLife, 0, 1) * 0.42;
+        const g = ctx.createRadialGradient(s.x, s.y, 1, s.x, s.y, s.r);
+        g.addColorStop(0, `rgba(210, 246, 250, ${a.toFixed(3)})`);
+        g.addColorStop(1, "rgba(210, 246, 250, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    _renderSparkles(ctx) {
+      ctx.save();
+      for (const sp of this.sparkles) {
+        const a = clamp(sp.life / sp.maxLife, 0, 1);
+        ctx.globalAlpha = a;
+        ctx.fillStyle = sp.color;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.r * a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    _renderHoverTooltip(ctx) {
+      if (!this.hover || !this.started) return;
+      ctx.save();
+      ctx.font = "600 12px Inter, system-ui, sans-serif";
+      const tw = ctx.measureText(this.hover.label).width;
+      const bw = tw + 22;
+      const bh = 26;
+      const bx = clamp(this.hover.x - bw / 2, 16, WORLD_W - bw - 16);
+      const by = clamp(this.hover.y - bh / 2, 64, WORLD_H - bh - 12);
+
+      ctx.fillStyle = "rgba(6, 18, 26, 0.92)";
+      ctx.strokeStyle = "rgba(220, 184, 108, 0.72)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#f4ebd4";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(this.hover.label, bx + bw / 2, by + bh / 2 + 0.5);
+      ctx.restore();
+    }
+
+    _renderToast(ctx) {
+      if (!this.toast) return;
+      const alpha = Math.min(1, this.toast.life / 0.45);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = "700 12.5px Inter, system-ui, sans-serif";
+      const tw = ctx.measureText(this.toast.text).width;
+      const bw = tw + 28;
+      const bh = 28;
+      const bx = (WORLD_W - bw) / 2;
+      const by = 64;
+
+      ctx.fillStyle = "rgba(5, 16, 24, 0.88)";
+      ctx.strokeStyle = this.toast.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 999);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = this.toast.color;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(this.toast.text, WORLD_W / 2, by + bh / 2 + 0.5);
+      ctx.restore();
+    }
+  }
+
+  window.addEventListener("DOMContentLoaded", () => {
+    window.puzzleRoom = new AutoclavePuzzleRoom();
+  });
+})();

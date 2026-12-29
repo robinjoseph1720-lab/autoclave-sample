@@ -19,9 +19,10 @@
   }
 
   class GalleonEnvironment {
-    constructor(worldWidth = 960, worldHeight = 540) {
+    constructor(worldWidth = 960, worldHeight = 540, options = {}) {
       this.w = worldWidth;
       this.h = worldHeight;
+      this.puzzleRoom = Boolean(options.puzzleRoom);
       this.time = 0;
 
       // Offscreen cached layers for high visual detail without per-frame draw overhead
@@ -186,17 +187,32 @@
       this._drawHullRibs(ctx, rand);
 
       // 8. Heavy rusty riveted pipework network (back layer)
-      this._drawPipework(ctx, rand);
+      if (!this.puzzleRoom) {
+        this._drawPipework(ctx, rand);
+      } else {
+        // Minimal upper rear steam header & subtle corner braces so interactive valves/machinery take center stage
+        this._drawPipeSegment(ctx, 84, 118, 876, 118, 22, "iron", rand);
+        this._drawPipeSegment(ctx, 116, 146, 844, 146, 11, "copper", rand);
+        this._drawFlange(ctx, 160, 118, 30, true);
+        this._drawFlange(ctx, 800, 118, 30, true);
+      }
 
       // 9. Wooden main deck floor with perspective planks & bilge grate
       this._drawMainDeck(ctx, rand);
 
-      // 10. Foreground steam machinery: left autoclave boiler & right condenser column
-      this._drawAutoclaveBoiler(ctx, rand);
-      this._drawCondenserMachinery(ctx, rand);
+      // 10. Foreground static machinery (replaced by interactive stations in puzzleRoom mode)
+      if (!this.puzzleRoom) {
+        this._drawAutoclaveBoiler(ctx, rand);
+        this._drawCondenserMachinery(ctx, rand);
+      }
 
       // 11. Ship interior props (barrels, wooden crate, rope coil, hanging chain hoist)
-      this._drawProps(ctx, rand);
+      if (!this.puzzleRoom) {
+        this._drawProps(ctx, rand);
+      } else {
+        this._drawHangingChain(ctx, 108, 62, 118);
+        this._drawHangingChain(ctx, 858, 60, 126);
+      }
 
       // 12. Subtle barnacle clusters clinging near damp seams
       this._drawBarnacles(ctx, rand);
@@ -1331,8 +1347,10 @@
       // 1. Blit pre-baked wooden decks, ribs, pipes, autoclave & condenser
       ctx.drawImage(this.staticCanvas, 0, 0);
 
-      // 2. Animated boiler viewport glow & pressure gauge needles
-      this._renderMachineryLive(ctx);
+      // 2. Animated boiler viewport glow & pressure gauge needles (only in static showcase mode)
+      if (!this.puzzleRoom) {
+        this._renderMachineryLive(ctx);
+      }
 
       // 3. Underwater caustics shimmering across wooden deck & machinery
       this._renderCaustics(ctx);
