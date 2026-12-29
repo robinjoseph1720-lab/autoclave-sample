@@ -38,8 +38,8 @@
       body: "Load 2 of the 3 iron cannonballs (60 kg each) from the right shot rack into the hanging sling to level the balance beam at exactly 120 kg."
     },
     {
-      title: "4. Tune Valves & Avoid Rupture",
-      body: "Rotate Steam Valves (Q/E, scroll wheel, click, or right-click) to hit 65–75 PSI. Staying above 80 PSI drains hull integrity (3 strikes = Defeat). Once all green, press CYCLE!"
+      title: "4. Align Rings, Tune Valves & Cycle",
+      body: "Rotate both brass steam-channel rings around the autoclave door until their glowing channels align at the top intake. Tune valves to 65–75 PSI (avoid >80 PSI!), then press CYCLE!"
     }
   ];
 
@@ -70,6 +70,7 @@
         chipGears: document.getElementById("chip-gears"),
         chipBallast: document.getElementById("chip-ballast"),
         chipPressure: document.getElementById("chip-pressure"),
+        chipRings: document.getElementById("chip-rings"),
         chipTrays: document.getElementById("chip-trays"),
         chipCycle: document.getElementById("chip-cycle"),
         timerWrap: document.getElementById("hud-timer-wrap"),
@@ -121,6 +122,12 @@
       this.defeatReason = "";
 
       this.hover = null; // { id, label, x, y }
+      // 3b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door (4 stops: 0 = aligned top)
+      this.rings = [
+        { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 1, angle: Math.PI * 0.5, targetAngle: Math.PI * 0.5, hitMin: 73, hitMax: 89 },
+        { id: "innerRing", label: "Inner Steam Ring", radius: 66, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 60, hitMax: 73 }
+      ];
+
       this.selectedId = "looseGear";
       this.inputMode = "keyboard"; // "keyboard" | "mouse"
       this.drag = null; // { id, startX, startY, x, y, moved, pointerId }
@@ -190,6 +197,12 @@
       this.sterilized = false;
       this.cycleBtnPulse = 0;
 
+      // 3b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door (4 stops: 0 = aligned top)
+      this.rings = [
+        { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 1, angle: Math.PI * 0.5, targetAngle: Math.PI * 0.5, hitMin: 73, hitMax: 89 },
+        { id: "innerRing", label: "Inner Steam Ring", radius: 66, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 60, hitMax: 73 }
+      ];
+
       this.selectedId = "looseGear";
       this.drag = null;
 
@@ -254,11 +267,20 @@
       return this._loadedBallastCount() === TARGET_BALLAST;
     }
 
+    _alignedRingCount() {
+      return this.rings.reduce((sum, ring) => sum + (ring.state === 0 ? 1 : 0), 0);
+    }
+
+    _areRingsAligned() {
+      return this._alignedRingCount() === this.rings.length;
+    }
+
     _isReadyToCycle() {
       return (
         this.gearInstalled &&
         this._isBallastValid() &&
         this._isPressureValid() &&
+        this._areRingsAligned() &&
         this._loadedTrayCount() === 3 &&
         this.doorClosed &&
         !this.cycling &&
@@ -577,7 +599,14 @@
     }
 
     _isRotatable(id) {
-      return id.startsWith("valve") || id === "gearTrain" || id === "looseGear" || id === "door";
+      return (
+        id.startsWith("valve") ||
+        id === "outerRing" ||
+        id === "innerRing" ||
+        id === "gearTrain" ||
+        id === "looseGear" ||
+        id === "door"
+      );
     }
 
     _isDraggable(id) {
@@ -621,13 +650,33 @@
         });
       }
 
+      // Selectable handles for Outer & Inner Steam-Channel Rings
+      items.push({
+        id: "outerRing",
+        x: 456,
+        y: 344 - 79,
+        r: 20,
+        label: this.rings[0].state === 0
+          ? "Outer Steam Ring: ALIGNED  (Q/E/Wheel/Click to turn)"
+          : "Outer Steam Ring: MISALIGNED  (Align notch to top pipe!)"
+      });
+      items.push({
+        id: "innerRing",
+        x: 456,
+        y: 344 - 66,
+        r: 16,
+        label: this.rings[1].state === 0
+          ? "Inner Steam Ring: ALIGNED  (Q/E/Wheel/Click to turn)"
+          : "Inner Steam Ring: MISALIGNED  (Align notch to top pipe!)"
+      });
+
       const doorX = this.doorOpenAmt >= 0.45 ? 388 : 456;
       const doorY = 344;
       items.push({
         id: "door",
         x: doorX,
         y: doorY,
-        r: this.doorOpenAmt >= 0.45 ? 40 : 66,
+        r: this.doorOpenAmt >= 0.45 ? 38 : 58,
         label: this.gearInstalled
           ? this.doorClosed
             ? "Autoclave Door (Space/Click/Q/E to open)"
@@ -637,9 +686,9 @@
 
       items.push({
         id: "cycleBtn",
-        x: 566,
-        y: 354,
-        r: 25,
+        x: 574,
+        y: 358,
+        r: 24,
         label: this.sterilized
           ? "Cycle Complete — Trays Sterilized"
           : this.cycling
@@ -743,6 +792,30 @@
           this._showToast(`Overpressure! ${psi} PSI — open Valve C relief`, "#f27a66");
           this.shakeTime = 0.14;
           this.shakePower = 3.5;
+        }
+        this._syncHUD();
+        return;
+      }
+
+      if (id === "outerRing" || id === "innerRing") {
+        const ring = this.rings.find((r) => r.id === id);
+        if (!ring) return;
+        ring.state = (ring.state + dir + 4) % 4;
+        ring.targetAngle += dir * (Math.PI * 0.5);
+        this.moves += 1;
+        this.sound.playTone({
+          type: "triangle",
+          startFreq: ring.state === 0 ? 540 : 280,
+          endFreq: ring.state === 0 ? 780 : 220,
+          duration: 0.14,
+          gain: 0.065
+        });
+        this._emitSteam(456, 260, ring.state === 0 ? 12 : 5, 0, -0.9);
+        if (this._areRingsAligned()) {
+          this._emitSparkles(456, 268, "#72f5c0", 16);
+          this._showToast("Steam channels aligned into autoclave!", "#6be8b8");
+        } else if (ring.state === 0) {
+          this._showToast(`${ring.label} aligned (${this._alignedRingCount()}/2)`, "#8ef2c8");
         }
         this._syncHUD();
         return;
@@ -968,7 +1041,7 @@
       }
 
       // 4. Autoclave Cycle Lever/Button
-      if (distToCircle(px, py, 566, 354, 24)) {
+      if (distToCircle(px, py, 574, 358, 24)) {
         return {
           id: "cycleBtn",
           label: this.sterilized
@@ -978,9 +1051,23 @@
               : this._isReadyToCycle()
                 ? "Start Autoclave Cycle  (Click!)"
                 : "Autoclave Cycle  (Locked — check gauges)",
-          x: 566,
-          y: 318
+          x: 574,
+          y: 320
         };
+      }
+
+      // 4b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door
+      const doorDist = Math.hypot(px - 456, py - 344);
+      for (const ring of this.rings) {
+        if (doorDist >= ring.hitMin && doorDist <= ring.hitMax) {
+          const aligned = ring.state === 0;
+          return {
+            id: ring.id,
+            label: `${ring.label}: ${aligned ? "ALIGNED" : "MISALIGNED"}  (Click/Wheel/Q/E to rotate)`,
+            x: 456,
+            y: 344 - ring.radius - 18
+          };
+        }
       }
 
       // 5. Loaded Trays inside Open Autoclave Chamber
@@ -997,8 +1084,8 @@
         }
       }
 
-      // 6. Autoclave Door
-      if (distToCircle(px, py, 456, 344, 66) && this.doorOpenAmt < 0.45) {
+      // 6. Autoclave Door (cleanly inside Inner Ring!)
+      if (distToCircle(px, py, 456, 344, 59) && this.doorOpenAmt < 0.45) {
         return {
           id: "door",
           label: this.gearInstalled
@@ -1049,6 +1136,11 @@
 
     _interact(id) {
       if (id.startsWith("valve")) {
+        this._rotate(id, 1);
+        return;
+      }
+
+      if (id === "outerRing" || id === "innerRing") {
         this._rotate(id, 1);
         return;
       }
@@ -1166,6 +1258,9 @@
         } else if (!this._isPressureValid()) {
           this.sound.errorBuzz();
           this._showToast("Adjust steam valves to 65–75 PSI", "#f27a66");
+        } else if (!this._areRingsAligned()) {
+          this.sound.errorBuzz();
+          this._showToast(`Align both steam rings to top pipe (${this._alignedRingCount()}/2)`, "#8ef2c8");
         } else {
           this.cycling = true;
           this.cycleProgress = 0;
@@ -1196,6 +1291,8 @@
       setChip(this.ui.chipPressure, zone === "safe", `${psiVal} PSI ${zone.toUpperCase()}`);
       this.ui.chipPressure.classList.toggle("chip-low", zone === "low");
       this.ui.chipPressure.classList.toggle("chip-danger", zone === "danger");
+      const ringCount = this._alignedRingCount();
+      setChip(this.ui.chipRings, ringCount === 2, ringCount === 2 ? "Rings OK" : `Rings ${ringCount}/2`);
       setChip(this.ui.chipTrays, trays === 3 && this.doorClosed, `Trays ${trays}/3`);
       setChip(this.ui.chipCycle, this.sterilized, this.sterilized ? "Complete" : this.cycling ? "Cycling" : "Cycle");
 
@@ -1272,9 +1369,12 @@
         if (this.toast.life <= 0) this.toast = null;
       }
 
-      // Smooth valve rotation & pressure needle spring
+      // Smooth valve & mechanical steam-channel ring rotation
       for (const v of this.valves) {
         v.angle = lerp(v.angle, v.targetAngle, Math.min(1, dt * 11));
+      }
+      for (const ring of this.rings) {
+        ring.angle = lerp(ring.angle, ring.targetAngle, Math.min(1, dt * 10));
       }
       const targetPsi = this._computeTargetPsi();
       this.displayPsi = lerp(this.displayPsi, targetPsi, Math.min(1, dt * 6));
@@ -1889,7 +1989,7 @@
       ctx.translate(64, 0);
 
       const isDoorHovered = this.hover && this.hover.id === "door";
-      const doorGrad = ctx.createRadialGradient(-16, -18, 6, 0, 0, 68);
+      const doorGrad = ctx.createRadialGradient(-16, -18, 6, 0, 0, 62);
       doorGrad.addColorStop(0, "#d4ad64");
       doorGrad.addColorStop(0.5, "#7e5e32");
       doorGrad.addColorStop(1, "#332518");
@@ -1897,7 +1997,7 @@
       ctx.strokeStyle = isDoorHovered ? "#fff0a8" : "#1f160d";
       ctx.lineWidth = isDoorHovered ? 3.5 : 2.5;
       ctx.beginPath();
-      ctx.arc(0, 0, 64, 0, Math.PI * 2);
+      ctx.arc(0, 0, 59, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
@@ -1906,7 +2006,7 @@
         const a = (i / 10) * Math.PI * 2;
         ctx.fillStyle = "#e8cb84";
         ctx.beginPath();
-        ctx.arc(Math.cos(a) * 53, Math.sin(a) * 53, 2.6, 0, Math.PI * 2);
+        ctx.arc(Math.cos(a) * 49, Math.sin(a) * 49, 2.4, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -1951,14 +2051,10 @@
       ctx.restore();
       ctx.restore();
 
-      // Outer chamber rim ring
-      ctx.strokeStyle = this.gearInstalled ? "#9e8146" : "#5c4234";
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 65, 0, Math.PI * 2);
-      ctx.stroke();
+      // Outer concentric rotatable brass steam-channel rings around autoclave collar
+      this._renderChannelRings(ctx, cx, cy);
 
-      // CYCLE Start Plunger Button (right side of autoclave)
+      // CYCLE Start Plunger Button (shifted right for clean ring clearance)
       const ready = this._isReadyToCycle();
       const btnHover = this.hover && this.hover.id === "cycleBtn";
       const btnPulse = 0.5 + 0.5 * Math.sin(this.cycleBtnPulse);
@@ -1966,14 +2062,14 @@
       if (ready) {
         ctx.fillStyle = `rgba(90, 240, 180, ${(0.28 + btnPulse * 0.34).toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(566, 354, 29, 0, Math.PI * 2);
+        ctx.arc(574, 358, 27, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.fillStyle = this.sterilized ? "#34c78d" : ready ? "#5af0b4" : this.cycling ? "#e0a538" : "#5c4636";
       ctx.strokeStyle = btnHover ? "#ffffff" : "#22180e";
       ctx.lineWidth = btnHover ? 3 : 2;
       ctx.beginPath();
-      ctx.arc(566, 354, 20, 0, Math.PI * 2);
+      ctx.arc(574, 358, 19, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
@@ -1981,7 +2077,93 @@
       ctx.font = "800 8.5px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(this.sterilized ? "DONE" : this.cycling ? "RUN" : "CYCLE", 566, 354);
+      ctx.fillText(this.sterilized ? "DONE" : this.cycling ? "RUN" : "CYCLE", 574, 358);
+
+      ctx.restore();
+    }
+
+    _renderChannelRings(ctx, cx, cy) {
+      const bothAligned = this._areRingsAligned();
+
+      ctx.save();
+      for (const ring of this.rings) {
+        const hovered = this.hover && this.hover.id === ring.id;
+        const selected = this.inputMode === "keyboard" && this.selectedId === ring.id;
+        const aligned = ring.state === 0;
+
+        // Engraved dark brass ring groove
+        ctx.strokeStyle = "#18120c";
+        ctx.lineWidth = 12;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ring.radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Main rotatable brass ring body
+        ctx.strokeStyle = hovered || selected
+          ? "#ffe8a0"
+          : aligned
+            ? "#55c79e"
+            : "#9c7840";
+        ctx.lineWidth = 9;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ring.radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Rotating engraved steam channel notch & directional rivets
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ring.angle);
+
+        // Open steam channel slot pointing up (-PI/2) when ring.angle === 0
+        ctx.strokeStyle = "#0a1c22";
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(0, 0, ring.radius, -Math.PI / 2 - 0.16, -Math.PI / 2 + 0.16);
+        ctx.stroke();
+
+        // Glowing internal channel bridge line
+        ctx.strokeStyle = aligned ? "#6df7c0" : "#ffcb66";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(0, -(ring.radius - 5));
+        ctx.lineTo(0, -(ring.radius + 5));
+        ctx.stroke();
+
+        // Decorative brass grip rivets opposite and flanking the channel
+        for (let i = 1; i < 4; i++) {
+          const a = -Math.PI / 2 + i * (Math.PI * 0.5);
+          ctx.fillStyle = "#3a2815";
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * ring.radius, Math.sin(a) * ring.radius, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Fixed top alignment key chevron pointing directly down from intake pipe into both rings
+      ctx.fillStyle = bothAligned ? "#6df7c0" : "#ffd278";
+      ctx.strokeStyle = "#181108";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy - 95);
+      ctx.lineTo(cx + 8, cy - 95);
+      ctx.lineTo(cx, cy - 85);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Live glowing steam stream piercing through both aligned channel slots!
+      if (bothAligned) {
+        ctx.strokeStyle = "rgba(114, 245, 192, 0.85)";
+        ctx.lineWidth = 4;
+        ctx.setLineDash([5, 5]);
+        ctx.lineDashOffset = -this.time * 42;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 94);
+        ctx.lineTo(cx, cy - 58);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
       ctx.restore();
     }
