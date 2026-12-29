@@ -1191,7 +1191,11 @@
 
       setChip(this.ui.chipGears, this.gearInstalled, this.gearInstalled ? "Gears OK" : "Gears");
       setChip(this.ui.chipBallast, this._isBallastValid(), `Ballast ${balls * 60}kg`);
-      setChip(this.ui.chipPressure, this._isPressureValid(), `${psi} PSI`);
+      const psiVal = Math.round(psi);
+      const zone = psiVal > TARGET_PSI_MAX ? "danger" : psiVal >= TARGET_PSI_MIN ? "safe" : "low";
+      setChip(this.ui.chipPressure, zone === "safe", `${psiVal} PSI ${zone.toUpperCase()}`);
+      this.ui.chipPressure.classList.toggle("chip-low", zone === "low");
+      this.ui.chipPressure.classList.toggle("chip-danger", zone === "danger");
       setChip(this.ui.chipTrays, trays === 3 && this.doorClosed, `Trays ${trays}/3`);
       setChip(this.ui.chipCycle, this.sterilized, this.sterilized ? "Complete" : this.cycling ? "Cycling" : "Cycle");
 
@@ -1844,8 +1848,8 @@
         ctx.fillText(lp.label, lp.lx, y + 40);
       }
 
-      // Mounted Brass Pressure Gauge (top-right corner)
-      this._renderPressureGauge(ctx, 566, 256, 30);
+      // Mounted Brass Pressure Gauge (right shoulder of autoclave — zero overlap with valves or cycle button)
+      this._renderPressureGauge(ctx, 628, 282, 34);
 
       // Recessed Autoclave Chamber interior behind door
       ctx.fillStyle = "#08141a";
@@ -1982,19 +1986,65 @@
       ctx.restore();
     }
 
+    _getPressureZone(psi) {
+      if (psi > TARGET_PSI_MAX) return { name: "DANGER", color: "#ff725e", arc: "#d93c2f" };
+      if (psi >= TARGET_PSI_MIN) return { name: "SAFE", color: "#68f0b8", arc: "#26cf84" };
+      return { name: "LOW", color: "#76d4e6", arc: "#2f9cb8" };
+    }
+
     _renderPressureGauge(ctx, cx, cy, r) {
+      const targetPsi = this._computeTargetPsi();
+      const zone = this._getPressureZone(targetPsi);
+      const critical = targetPsi > DANGER_PSI;
+      const pulse = 0.5 + 0.5 * Math.sin(this.time * (critical ? 9 : 3.5));
+
       ctx.save();
+
+      // Live iron riser bracket linking autoclave body to pressure gauge
+      ctx.strokeStyle = "#5a4632";
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(592, 294);
+      ctx.lineTo(628, 294);
+      ctx.lineTo(628, 282);
+      ctx.stroke();
+
+      // Active state aura behind gauge bezel
+      const auraAlpha = zone.name === "DANGER" ? 0.28 + pulse * 0.28 : zone.name === "SAFE" ? 0.24 : 0.14;
+      const aura = ctx.createRadialGradient(cx, cy, r * 0.7, cx, cy, r + 18);
+      aura.addColorStop(0, zone.name === "DANGER"
+        ? `rgba(240, 82, 62, ${auraAlpha.toFixed(3)})`
+        : zone.name === "SAFE"
+          ? `rgba(74, 240, 174, ${auraAlpha.toFixed(3)})`
+          : `rgba(82, 198, 224, ${auraAlpha.toFixed(3)})`);
+      aura.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Brass instrument bezel with rivets
       ctx.fillStyle = "#b58d48";
-      ctx.strokeStyle = "#1d150c";
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = critical ? "#ff6852" : "#1d150c";
+      ctx.lineWidth = critical ? 3 : 2.5;
       ctx.beginPath();
       ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      const face = ctx.createRadialGradient(cx, cy - 5, 3, cx, cy, r);
-      face.addColorStop(0, "#e6dfc6");
-      face.addColorStop(1, "#8c8468");
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+        ctx.fillStyle = "#e6ca86";
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * (r + 2.5), cy + Math.sin(a) * (r + 2.5), 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Aged parchment dial face
+      const face = ctx.createRadialGradient(cx - 4, cy - 6, 3, cx, cy, r);
+      face.addColorStop(0, "#ede6cc");
+      face.addColorStop(0.8, "#c2b898");
+      face.addColorStop(1, "#7c745a");
       ctx.fillStyle = face;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -2002,65 +2052,121 @@
 
       // Arc angles: 0 PSI at 0.78*PI, 100 PSI at 2.22*PI (sweep = 1.44*PI)
       const valToAng = (v) => Math.PI * 0.78 + (clamp(v, 0, 100) / 100) * Math.PI * 1.44;
+      const arcR = r - 7;
 
-      // Green sweet-spot arc (65–75 PSI)
-      ctx.strokeStyle = "#22b87c";
-      ctx.lineWidth = 6;
+      // 1. LOW zone arc (0–65 PSI) — cool cyan/blue
+      ctx.strokeStyle = "#2f9cb8";
+      ctx.lineWidth = 7;
       ctx.beginPath();
-      ctx.arc(cx, cy, r - 6, valToAng(TARGET_PSI_MIN), valToAng(TARGET_PSI_MAX));
+      ctx.arc(cx, cy, arcR, valToAng(0), valToAng(TARGET_PSI_MIN));
       ctx.stroke();
 
-      // Red overpressure danger arc (80–100 PSI)
-      ctx.strokeStyle = "#c9382b";
-      ctx.lineWidth = 5;
+      // 2. SAFE zone arc (65–75 PSI) — bright emerald target window
+      ctx.strokeStyle = "#26cf84";
+      ctx.lineWidth = 8.5;
       ctx.beginPath();
-      ctx.arc(cx, cy, r - 6, valToAng(80), valToAng(100));
+      ctx.arc(cx, cy, arcR, valToAng(TARGET_PSI_MIN), valToAng(TARGET_PSI_MAX));
       ctx.stroke();
 
-      // Tick marks
-      ctx.strokeStyle = "#2c241c";
-      ctx.lineWidth = 1.4;
-      for (let v = 0; v <= 100; v += 10) {
-        const a = valToAng(v);
+      // 3. DANGER zone arc (75–100 PSI) — crimson warning
+      ctx.strokeStyle = "#d93c2f";
+      ctx.lineWidth = 7.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, arcR, valToAng(TARGET_PSI_MAX), valToAng(100));
+      ctx.stroke();
+
+      // Optional live boiler-rupture countdown arc when > 80 PSI
+      if (critical && this.overpressureTimer > 0) {
+        const frac = clamp(this.overpressureTimer / OVERPRESSURE_STRIKE_SEC, 0, 1);
+        ctx.strokeStyle = "#ff2b2b";
+        ctx.lineWidth = 3.5;
         ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(a) * (r - 10), cy + Math.sin(a) * (r - 10));
-        ctx.lineTo(cx + Math.cos(a) * (r - 3), cy + Math.sin(a) * (r - 3));
+        ctx.arc(cx, cy, r + 8.5, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
         ctx.stroke();
       }
 
-      // Live needle with subtle mechanical jitter
+      // Tick marks & crisp numeric scale labels
+      ctx.strokeStyle = "#231c15";
+      ctx.fillStyle = "#2a2219";
+      ctx.font = "700 6.5px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let v = 0; v <= 100; v += 10) {
+        const a = valToAng(v);
+        const isMajor = v === 0 || v === 50 || v === 70 || v === 100;
+        ctx.lineWidth = isMajor ? 1.8 : 1.1;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * (r - 12), cy + Math.sin(a) * (r - 12));
+        ctx.lineTo(cx + Math.cos(a) * (r - 3), cy + Math.sin(a) * (r - 3));
+        ctx.stroke();
+        if (isMajor) {
+          ctx.fillText(String(v), cx + Math.cos(a) * (r - 18), cy + Math.sin(a) * (r - 18));
+        }
+      }
+
+      // Subtle inner label
+      ctx.fillStyle = "#4d4333";
+      ctx.font = "700 6px Inter, system-ui, sans-serif";
+      ctx.fillText("PSI", cx, cy + 12);
+
+      // Live spring-damped needle with subtle pressure vibration
       const jitter = this.cycling
         ? Math.sin(this.time * 28) * 1.4
-        : this._computeTargetPsi() > TARGET_PSI_MAX
-          ? Math.sin(this.time * 22) * 1.9
-          : Math.sin(this.time * 3.5) * 0.45;
+        : critical
+          ? Math.sin(this.time * 26) * 2.2
+          : targetPsi > TARGET_PSI_MAX
+            ? Math.sin(this.time * 18) * 1.2
+            : Math.sin(this.time * 3.5) * 0.45;
       const na = valToAng(this.displayPsi + jitter);
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(na);
-      ctx.strokeStyle = "#911e16";
-      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = "rgba(0,0,0,0.28)";
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
-      ctx.moveTo(-6, 0);
-      ctx.lineTo(r - 5, 0);
+      ctx.moveTo(-7, 1.5);
+      ctx.lineTo(r - 6, 1.5);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#8f1912";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-7, 0);
+      ctx.lineTo(r - 6, 0);
       ctx.stroke();
       ctx.restore();
 
+      // Center brass cap
       ctx.fillStyle = "#261d14";
       ctx.beginPath();
-      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#c8a258";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
       ctx.fill();
 
-      // Digital crisp PSI readout below gauge bezel
-      ctx.fillStyle = "rgba(8, 22, 28, 0.9)";
+      // Curved glass lens specular sheen
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.roundRect(cx - 24, cy + r - 2, 48, 15, 4);
+      ctx.arc(cx, cy, r - 4, Math.PI * 1.12, Math.PI * 1.46);
+      ctx.stroke();
+
+      // Live PSI + Zone Status Readout Plate underneath gauge
+      ctx.fillStyle = "rgba(6, 18, 24, 0.94)";
+      ctx.strokeStyle = zone.color;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(cx - 42, cy + r - 1, 84, 17, 5);
       ctx.fill();
-      ctx.fillStyle = this._isPressureValid() ? "#68f0b8" : this._computeTargetPsi() > TARGET_PSI_MAX ? "#ff7d6b" : "#f0d48c";
-      ctx.font = "700 9.5px Inter, system-ui, sans-serif";
+      ctx.stroke();
+
+      ctx.fillStyle = zone.color;
+      ctx.font = "800 9px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(`${Math.round(this._computeTargetPsi())} PSI`, cx, cy + r + 5.5);
+      ctx.fillText(`${Math.round(targetPsi)} PSI · ${zone.name}`, cx, cy + r + 7.5);
 
       ctx.restore();
     }

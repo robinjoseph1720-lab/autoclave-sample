@@ -96,6 +96,19 @@ body {
   box-shadow: 0 0 14px rgba(90, 240, 180, 0.35);
 }
 
+.chip.chip-low {
+  color: #8ee6f5;
+  border-color: rgba(88, 202, 224, 0.55);
+}
+
+.chip.chip-danger {
+  color: #ffd7d0;
+  background: rgba(168, 42, 32, 0.85);
+  border-color: rgba(255, 118, 96, 0.95);
+  box-shadow: 0 0 14px rgba(240, 82, 62, 0.45);
+  animation: pulseWarn 0.65s ease-in-out infinite alternate;
+}
+
 .status-pill {
   display: flex;
   align-items: center;
