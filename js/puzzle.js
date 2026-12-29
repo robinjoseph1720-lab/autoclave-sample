@@ -209,11 +209,11 @@
       this.selectedId = "looseGear";
       this.drag = null;
 
-      // 4. Sealed Trays (3 specimen trays on deck rack)
+      // 4. Sealed Trays (3 specimen trays on deck rack — gradually sterilize inside SAFE 65–75 PSI band)
       this.trays = [
-        { id: 0, name: "Coral Specimen", rackX: 304, rackY: 472, slotX: 410, slotY: 360, loaded: false, sterile: false, animX: 304, animY: 472, sealColor: "#c8463e" },
-        { id: 1, name: "Clockwork Core", rackX: 402, rackY: 472, slotX: 456, slotY: 360, loaded: false, sterile: false, animX: 402, animY: 472, sealColor: "#d69a38" },
-        { id: 2, name: "Deep-Sea Vial", rackX: 500, rackY: 472, slotX: 502, slotY: 360, loaded: false, sterile: false, animX: 500, animY: 472, sealColor: "#3cb8a6" }
+        { id: 0, name: "Coral Specimen", rackX: 304, rackY: 472, slotX: 410, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.26, animX: 304, animY: 472, sealColor: "#c8463e" },
+        { id: 1, name: "Clockwork Core", rackX: 402, rackY: 472, slotX: 456, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.21, animX: 402, animY: 472, sealColor: "#d69a38" },
+        { id: 2, name: "Deep-Sea Vial", rackX: 500, rackY: 472, slotX: 502, slotY: 360, loaded: false, sterile: false, sterilizeProgress: 0, sterilizeRate: 0.17, animX: 500, animY: 472, sealColor: "#3cb8a6" }
       ];
 
       // 5. Cannon Ballast (3 iron cannonballs, need 2 loaded for 120kg balance)
@@ -318,6 +318,25 @@
       return this.trays.reduce((sum, t) => sum + (t.loaded ? 1 : 0), 0);
     }
 
+    _sterileTrayCount() {
+      return this.trays.reduce((sum, t) => sum + (t.sterile ? 1 : 0), 0);
+    }
+
+    _averageSterilizePct() {
+      const total = this.trays.reduce((sum, t) => sum + clamp(t.sterilizeProgress, 0, 1), 0);
+      return Math.round((total / this.trays.length) * 100);
+    }
+
+    _isSterilizingActive() {
+      return (
+        this.doorClosed &&
+        this._areRingsAligned() &&
+        this._isPressureValid() &&
+        this._loadedTrayCount() > 0 &&
+        this.trays.some((t) => t.loaded && !t.sterile)
+      );
+    }
+
     _loadedBallastCount() {
       return this.cannonBalls.reduce((sum, b) => sum + (b.loaded ? 1 : 0), 0);
     }
@@ -417,7 +436,10 @@
       this.sterilized = true;
       this.doorClosed = false;
       this.admiringVictory = false;
-      for (const t of this.trays) t.sterile = true;
+      for (const t of this.trays) {
+        t.sterile = true;
+        t.sterilizeProgress = 1;
+      }
 
       this.sound.victory();
       this._emitSparkles(456, 344, "#72f5c0", 30);
@@ -757,6 +779,15 @@
               : "Autoclave Cycle  (Locked — check gauges)"
       });
 
+      const trayLabel = (t) => {
+        const pct = Math.round(t.sterilizeProgress * 100);
+        if (t.sterile) return `${t.name} — 100% STERILE`;
+        if (t.loaded && pct > 0) return `${t.name} — ${pct}% sterilizing`;
+        return t.loaded
+          ? `${t.name} (Space/Click/Drag to unload)`
+          : `${t.name} — Sealed Tray (${pct > 0 ? `${pct}% · ` : ""}load into autoclave)`;
+      };
+
       for (const t of this.trays) {
         const tx = t.loaded ? t.slotX : t.rackX;
         const ty = t.loaded ? t.slotY : t.rackY;
@@ -766,9 +797,7 @@
             x: tx,
             y: ty,
             r: t.loaded ? 22 : 34,
-            label: t.loaded
-              ? `${t.name} (Space/Click/Drag to unload)`
-              : `${t.name} — Sealed Tray (Space/Click/Drag to load)`
+            label: trayLabel(t)
           });
         }
       }
@@ -1169,9 +1198,12 @@
       // 7. Sealed Trays on deck rack
       for (const t of this.trays) {
         if (!t.loaded && pointInRect(px, py, t.rackX - 42, t.rackY - 26, 84, 48)) {
+          const pct = Math.round(t.sterilizeProgress * 100);
           return {
             id: `tray_${t.id}`,
-            label: `${t.name} — Sealed Tray (Click to load)`,
+            label: t.sterile
+              ? `${t.name} — 100% STERILE`
+              : `${t.name} — Sealed Tray (${pct > 0 ? `${pct}% · ` : ""}Click/Drag to load)`,
             x: t.rackX,
             y: t.rackY - 38
           };
@@ -1355,7 +1387,14 @@
       this.ui.chipPressure.classList.toggle("chip-danger", zone === "danger");
       const ringCount = this._alignedRingCount();
       setChip(this.ui.chipRings, ringCount === 2, ringCount === 2 ? "Rings OK" : `Rings ${ringCount}/2`);
-      setChip(this.ui.chipTrays, trays === 3 && this.doorClosed, `Trays ${trays}/3`);
+      const sterileCount = this._sterileTrayCount();
+      const avgPct = this._averageSterilizePct();
+      const trayChipTxt = sterileCount === 3
+        ? "Sterile 3/3"
+        : avgPct > 0
+          ? `Trays ${trays}/3 · ${avgPct}%`
+          : `Trays ${trays}/3`;
+      setChip(this.ui.chipTrays, sterileCount === 3 || (trays === 3 && this.doorClosed), trayChipTxt);
       setChip(
         this.ui.chipCycle,
         this.sterilized,
@@ -1444,6 +1483,33 @@
       }
       // Continuous dynamic pressure increase/decrease driven by valves, door & machine cycle phase
       this._updatePressure(dt);
+
+      // Gradual sealed tray sterilization whenever pressure holds inside the SAFE (65–75 PSI) band
+      if (this.state === STATE.PLAYING && this.doorClosed && this._areRingsAligned() && this._isPressureValid()) {
+        let activeAny = false;
+        for (const t of this.trays) {
+          if (t.loaded && !t.sterile) {
+            activeAny = true;
+            const boost = this.cycling ? 1.45 : 1.0;
+            t.sterilizeProgress = clamp(t.sterilizeProgress + dt * t.sterilizeRate * boost, 0, 1);
+            if (t.sterilizeProgress >= 1) {
+              t.sterile = true;
+              const sCount = this._sterileTrayCount();
+              this.sound.playTone({ type: "triangle", startFreq: 587, endFreq: 880, duration: 0.18, gain: 0.065 });
+              this._emitSparkles(456, 344, "#72f5c0", 12);
+              this._showToast(
+                sCount === 3
+                  ? "All 3 sealed trays STERILE! Ready for final CYCLE!"
+                  : `${t.name} sterilized (${sCount}/3)!`,
+                "#6be8b8"
+              );
+            }
+          }
+        }
+        if (activeAny && Math.random() < dt * 5) {
+          this._emitSteam(456, 256, 1, (Math.random() - 0.5) * 0.25, -0.9);
+        }
+      }
 
       // Loose brass gear flying onto shaft
       if (this.gearAnimating) {
@@ -2084,9 +2150,14 @@
       }
 
       // Center glass inspection viewport on door
-      const vpCol = this.sterilized ? "#72f5c0" : this.cycling ? "#ffcf66" : "#226878";
+      const sterilizingNow = this._isSterilizingActive();
+      const vpCol = this.sterilized || this._sterileTrayCount() === 3
+        ? "#72f5c0"
+        : this.cycling || sterilizingNow
+          ? "#ffcf66"
+          : "#226878";
       const vpGlow = ctx.createRadialGradient(-5, -5, 2, 0, 0, 26);
-      vpGlow.addColorStop(0, this.cycling || this.sterilized ? "#ffffff" : "#62c8d8");
+      vpGlow.addColorStop(0, this.cycling || this.sterilized || sterilizingNow ? "#ffffff" : "#62c8d8");
       vpGlow.addColorStop(0.6, vpCol);
       vpGlow.addColorStop(1, "#0b222a");
       ctx.fillStyle = vpGlow;
@@ -2096,6 +2167,18 @@
       ctx.strokeStyle = "#3f2e1c";
       ctx.lineWidth = 4;
       ctx.stroke();
+
+      // Live 3-tray sterilization progress bars visible inside closed viewport glass
+      if (!this.cycling && this.doorClosed && this._loadedTrayCount() > 0) {
+        this.trays.forEach((t, idx) => {
+          if (!t.loaded) return;
+          const by = -9 + idx * 8;
+          ctx.fillStyle = "rgba(6, 18, 22, 0.72)";
+          ctx.fillRect(-15, by, 30, 5);
+          ctx.fillStyle = t.sterile ? "#6df7c0" : sterilizingNow ? "#ffd266" : "#89a8ad";
+          ctx.fillRect(-15, by, 30 * clamp(t.sterilizeProgress, 0, 1), 5);
+        });
+      }
 
       // Sterilization cycle circular progress arc & active phase label
       if (this.cycling) {
@@ -2499,11 +2582,33 @@
       // Seal wax badge / clamp latch
       ctx.fillStyle = t.sterile ? "#f0fff7" : t.sealColor;
       ctx.beginPath();
-      ctx.arc(0, 0, insideChamber ? 6 : 8, 0, Math.PI * 2);
+      ctx.arc(0, -2, insideChamber ? 5.5 : 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = "#24190c";
       ctx.lineWidth = 1.4;
       ctx.stroke();
+
+      // Built-in live sterilization progress bar along lower tray edge
+      const barW = w - 12;
+      const barH = 4.5;
+      const bx = -barW / 2;
+      const by = h / 2 - 9;
+      const prog = clamp(t.sterilizeProgress, 0, 1);
+      ctx.fillStyle = "rgba(6, 18, 22, 0.85)";
+      ctx.fillRect(bx, by, barW, barH);
+      if (prog > 0) {
+        ctx.fillStyle = t.sterile ? "#6df7c0" : prog > 0.6 ? "#9cf088" : "#ffcb66";
+        ctx.fillRect(bx, by, barW * prog, barH);
+      }
+
+      // Percentage / STERILE micro-badge on rack trays
+      if (!insideChamber && (prog > 0 || t.sterile)) {
+        ctx.fillStyle = t.sterile ? "#6df7c0" : "#ffd97d";
+        ctx.font = "800 7.5px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(t.sterile ? "STERILE" : `${Math.round(prog * 100)}%`, 0, -h / 2 - 6);
+      }
 
       ctx.restore();
     }
