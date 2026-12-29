@@ -9,7 +9,7 @@
   const DANGER_PSI = 80;
   const BASE_PSI = 15;
   const TARGET_BALLAST = 2; // 2 * 60kg = 120kg exact counterbalance
-  const CYCLE_DURATION = 3.8;
+  const CYCLE_DURATION = 5.4; // HEAT (0-30%) -> HOLD (30-72%) -> VENT (72-100%)
   const TIME_LIMIT = 180; // 3:00 before hold floods
   const MAX_INTEGRITY = 3; // 3 boiler rupture strikes -> DEFEAT
   const OVERPRESSURE_STRIKE_SEC = 5.5;
@@ -174,7 +174,10 @@
         { id: "valveB", label: "Valve B (Boiler)", x: 392, y: 184, r: 26, state: 1, values: [0, 15, 35], angle: Math.PI * 0.66, targetAngle: Math.PI * 0.66, color: "#b66828" },
         { id: "valveC", label: "Valve C (Relief)", x: 552, y: 184, r: 26, state: 0, values: [0, -15, -30], angle: 0, targetAngle: 0, color: "#347284" }
       ];
-      this.displayPsi = this._computeTargetPsi();
+      this.currentPsi = this._computeTargetPsi();
+      this.displayPsi = this.currentPsi;
+      this.psiRate = 0; // live PSI/sec change rate for trend indicator
+      this.cyclePhase = "IDLE"; // "IDLE" | "HEAT" | "HOLD" | "VENT"
 
       // 2. Brass Gear Train + Loose Pinion
       this.gearInstalled = false;
@@ -251,8 +254,64 @@
     }
 
     _isPressureValid() {
-      const psi = this._computeTargetPsi();
+      const psi = this.currentPsi;
       return psi >= TARGET_PSI_MIN && psi <= TARGET_PSI_MAX;
+    }
+
+    _getCyclePhase() {
+      if (!this.cycling) return "IDLE";
+      if (this.cycleProgress < 0.3) return "HEAT";
+      if (this.cycleProgress < 0.72) return "HOLD";
+      return "VENT";
+    }
+
+    _updatePressure(dt) {
+      const prevPsi = this.currentPsi;
+      const flow = this._getSteamFlow();
+      const valveEq = flow.totalPsi;
+
+      let targetEq = valveEq;
+      let rate = 0.25;
+
+      if (this.cycling) {
+        this.cyclePhase = this._getCyclePhase();
+        if (this.cyclePhase === "HEAT") {
+          targetEq = clamp(valveEq + 12, 74, 86);
+          rate = 1.15;
+        } else if (this.cyclePhase === "HOLD") {
+          targetEq = 71;
+          rate = 1.45;
+        } else {
+          // End-of-cycle automated steam purge depressurizes rapidly before door opens
+          targetEq = 22;
+          rate = 1.6;
+        }
+      } else {
+        this.cyclePhase = "IDLE";
+        if (!this.doorClosed) {
+          // Open autoclave door vents chamber straight down to ambient pressure
+          targetEq = BASE_PSI;
+          rate = 1.55;
+          if (this.currentPsi > 22 && Math.random() < dt * 9) {
+            this._emitSteam(456, 316, 1, (Math.random() - 0.5) * 0.35, -1.0);
+          }
+        } else {
+          // Continuous valve-driven rise / drop with ring channel throttle
+          const ringFactor = this._areRingsAligned() ? 1.0 : 0.42;
+          const rising = valveEq > this.currentPsi;
+          if (rising) {
+            rate = (0.28 + flow.intakeLevel * 0.38 + flow.boilerLevel * 0.35) * ringFactor;
+          } else {
+            rate = 0.22 + flow.reliefLevel * 0.72;
+          }
+        }
+      }
+
+      const nextPsi = clamp(this.currentPsi + (targetEq - this.currentPsi) * Math.min(1, dt * rate), 0, 100);
+      this.currentPsi = nextPsi;
+      const instantRate = dt > 0 ? (nextPsi - prevPsi) / dt : 0;
+      this.psiRate = lerp(this.psiRate, instantRate, Math.min(1, dt * 6));
+      this.displayPsi = nextPsi;
     }
 
     _loadedTrayCount() {
@@ -785,13 +844,15 @@
         this.sound.valveTurn(v.state);
         this._emitSteam(v.x, v.y - 18, v.id === "valveC" ? 14 : 7, 0, -1);
 
-        const psi = this._computeTargetPsi();
-        if (this._isPressureValid()) {
-          this._showToast(`Pressure balanced: ${psi} PSI (Optimal!)`, "#6be8b8");
-        } else if (psi > TARGET_PSI_MAX) {
-          this._showToast(`Overpressure! ${psi} PSI — open Valve C relief`, "#f27a66");
+        const eqPsi = this._computeTargetPsi();
+        if (eqPsi >= TARGET_PSI_MIN && eqPsi <= TARGET_PSI_MAX) {
+          this._showToast(`Valves set: ${eqPsi} PSI target — climbing to SAFE`, "#6be8b8");
+        } else if (eqPsi > TARGET_PSI_MAX) {
+          this._showToast(`Target ${eqPsi} PSI — DANGER! Open Valve C relief`, "#f27a66");
           this.shakeTime = 0.14;
           this.shakePower = 3.5;
+        } else {
+          this._showToast(`Valves set: ${eqPsi} PSI target (${eqPsi > this.currentPsi ? "rising" : "falling"})`, "#82dce8");
         }
         this._syncHUD();
         return;
@@ -1257,7 +1318,7 @@
           this._showToast("Balance cannon ballast to 120 kg (2 shot)", "#f2a966");
         } else if (!this._isPressureValid()) {
           this.sound.errorBuzz();
-          this._showToast("Adjust steam valves to 65–75 PSI", "#f27a66");
+          this._showToast(`Wait or tune valves into SAFE (65–75 PSI · now ${Math.round(this.currentPsi)} PSI)`, "#f27a66");
         } else if (!this._areRingsAligned()) {
           this.sound.errorBuzz();
           this._showToast(`Align both steam rings to top pipe (${this._alignedRingCount()}/2)`, "#8ef2c8");
@@ -1286,15 +1347,20 @@
 
       setChip(this.ui.chipGears, this.gearInstalled, this.gearInstalled ? "Gears OK" : "Gears");
       setChip(this.ui.chipBallast, this._isBallastValid(), `Ballast ${balls * 60}kg`);
-      const psiVal = Math.round(psi);
+      const psiVal = Math.round(this.currentPsi);
+      const trend = this.psiRate > 1.2 ? "▲" : this.psiRate < -1.2 ? "▼" : "●";
       const zone = psiVal > TARGET_PSI_MAX ? "danger" : psiVal >= TARGET_PSI_MIN ? "safe" : "low";
-      setChip(this.ui.chipPressure, zone === "safe", `${psiVal} PSI ${zone.toUpperCase()}`);
+      setChip(this.ui.chipPressure, zone === "safe", `${psiVal} PSI ${trend} ${zone.toUpperCase()}`);
       this.ui.chipPressure.classList.toggle("chip-low", zone === "low");
       this.ui.chipPressure.classList.toggle("chip-danger", zone === "danger");
       const ringCount = this._alignedRingCount();
       setChip(this.ui.chipRings, ringCount === 2, ringCount === 2 ? "Rings OK" : `Rings ${ringCount}/2`);
       setChip(this.ui.chipTrays, trays === 3 && this.doorClosed, `Trays ${trays}/3`);
-      setChip(this.ui.chipCycle, this.sterilized, this.sterilized ? "Complete" : this.cycling ? "Cycling" : "Cycle");
+      setChip(
+        this.ui.chipCycle,
+        this.sterilized,
+        this.sterilized ? "Complete" : this.cycling ? this.cyclePhase : "Cycle"
+      );
 
       // Countdown timer formatting & urgency styling
       const sec = Math.max(0, Math.ceil(this.timeLeft));
@@ -1308,7 +1374,7 @@
       const pips = this.ui.integrity.querySelectorAll(".pip");
       pips.forEach((p, idx) => p.classList.toggle("lost", idx >= this.integrity));
       this.ui.integrity.setAttribute("aria-label", `${this.integrity} of ${MAX_INTEGRITY} boiler integrity`);
-      this.ui.integrityWrap.classList.toggle("danger", this.integrity <= 1 || this._computeTargetPsi() > DANGER_PSI);
+      this.ui.integrityWrap.classList.toggle("danger", this.integrity <= 1 || this.currentPsi > DANGER_PSI);
     }
 
     update(dt) {
@@ -1337,7 +1403,7 @@
           }
 
           // Sustained boiler overpressure (> 80 PSI) cracks hull integrity rivets
-          if (this._computeTargetPsi() > DANGER_PSI && !this.cycling) {
+          if (this.currentPsi > DANGER_PSI && !this.cycling) {
             this.overpressureTimer += dt;
             if (this.overpressureTimer >= OVERPRESSURE_STRIKE_SEC) {
               this.overpressureTimer = 0;
@@ -1376,8 +1442,8 @@
       for (const ring of this.rings) {
         ring.angle = lerp(ring.angle, ring.targetAngle, Math.min(1, dt * 10));
       }
-      const targetPsi = this._computeTargetPsi();
-      this.displayPsi = lerp(this.displayPsi, targetPsi, Math.min(1, dt * 6));
+      // Continuous dynamic pressure increase/decrease driven by valves, door & machine cycle phase
+      this._updatePressure(dt);
 
       // Loose brass gear flying onto shaft
       if (this.gearAnimating) {
@@ -1457,14 +1523,21 @@
         this._emitSteam(568, 224, 1, 0, -1);
       }
 
-      // Active Sterilization Cycle
+      // Active Sterilization Cycle (HEAT -> HOLD -> VENT)
       if (this.cycling) {
         this.cycleProgress += dt / CYCLE_DURATION;
-        if (Math.random() < dt * 16) {
-          this._emitSteam(456, 248, 2, (Math.random() - 0.5) * 0.4, -1.1);
+        const steamRate = this.cyclePhase === "VENT" ? 28 : this.cyclePhase === "HEAT" ? 18 : 11;
+        if (Math.random() < dt * steamRate) {
+          this._emitSteam(
+            this.cyclePhase === "VENT" ? 552 : 456,
+            this.cyclePhase === "VENT" ? 66 : 248,
+            this.cyclePhase === "VENT" ? 3 : 2,
+            (Math.random() - 0.5) * 0.45,
+            this.cyclePhase === "VENT" ? -1.45 : -1.1
+          );
         }
         this.shakeTime = Math.max(this.shakeTime, 0.04);
-        this.shakePower = 2.0;
+        this.shakePower = this.cyclePhase === "HEAT" ? 2.6 : 1.8;
 
         if (this.cycleProgress >= 1) {
           this._triggerVictory();
@@ -2024,13 +2097,21 @@
       ctx.lineWidth = 4;
       ctx.stroke();
 
-      // Sterilization cycle circular progress arc around door viewport
+      // Sterilization cycle circular progress arc & active phase label
       if (this.cycling) {
-        ctx.strokeStyle = "#ffe28a";
+        ctx.strokeStyle = this.cyclePhase === "VENT" ? "#7ee2f2" : this.cyclePhase === "HOLD" ? "#6df7c0" : "#ffe28a";
         ctx.lineWidth = 5;
         ctx.beginPath();
         ctx.arc(0, 0, 34, -Math.PI / 2, -Math.PI / 2 + this.cycleProgress * Math.PI * 2);
         ctx.stroke();
+
+        ctx.fillStyle = "#081c24";
+        ctx.fillRect(-19, -8, 38, 16);
+        ctx.fillStyle = this.cyclePhase === "VENT" ? "#8ce8f8" : this.cyclePhase === "HOLD" ? "#76f7c2" : "#ffdb85";
+        ctx.font = "800 8px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(this.cyclePhase, 0, 0);
       }
 
       // Rotating spoked brass handwheel clamp bezel around viewport
@@ -2077,7 +2158,7 @@
       ctx.font = "800 8.5px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(this.sterilized ? "DONE" : this.cycling ? "RUN" : "CYCLE", 574, 358);
+      ctx.fillText(this.sterilized ? "DONE" : this.cycling ? this.cyclePhase : "CYCLE", 574, 358);
 
       ctx.restore();
     }
@@ -2175,7 +2256,8 @@
     }
 
     _renderPressureGauge(ctx, cx, cy, r) {
-      const targetPsi = this._computeTargetPsi();
+      const targetPsi = this.currentPsi;
+      const trend = this.psiRate > 1.2 ? "▲" : this.psiRate < -1.2 ? "▼" : "●";
       const zone = this._getPressureZone(targetPsi);
       const critical = targetPsi > DANGER_PSI;
       const pulse = 0.5 + 0.5 * Math.sin(this.time * (critical ? 9 : 3.5));
@@ -2345,10 +2427,10 @@
       ctx.stroke();
 
       ctx.fillStyle = zone.color;
-      ctx.font = "800 9px Inter, system-ui, sans-serif";
+      ctx.font = "800 8.5px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(`${Math.round(targetPsi)} PSI · ${zone.name}`, cx, cy + r + 7.5);
+      ctx.fillText(`${Math.round(targetPsi)} PSI ${trend} ${zone.name}`, cx, cy + r + 7.5);
 
       ctx.restore();
     }
