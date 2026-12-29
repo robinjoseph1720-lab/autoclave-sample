@@ -38,8 +38,8 @@
       body: "Load 2 of the 3 iron cannonballs (60 kg each) from the right shot rack into the hanging sling to level the balance beam at exactly 120 kg."
     },
     {
-      title: "4. Align Rings, Tune Valves & Cycle",
-      body: "Rotate both brass steam-channel rings around the autoclave door until their glowing channels align at the top intake. Tune valves to 65–75 PSI (avoid >80 PSI!), then press CYCLE!"
+      title: "4. Align Coupled Rings, Valves & Cycle",
+      body: "An interlocking brass pinion couples both steam rings so turning one counter-rotates its neighbor (click the pinion to disengage). Align both notches to the top pipe, hold 65–75 PSI, and press CYCLE!"
     }
   ];
 
@@ -122,11 +122,15 @@
       this.defeatReason = "";
 
       this.hover = null; // { id, label, x, y }
-      // 3b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door (4 stops: 0 = aligned top)
+      // 3b. Concentric Rotatable Brass Steam-Channel Rings coupled by an interlocking pinion gear
+      // Starts at (2, 2) -> mathematically solvable in 2 coupled counter-rotating turns -> (0, 0)!
       this.rings = [
-        { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 1, angle: Math.PI * 0.5, targetAngle: Math.PI * 0.5, hitMin: 73, hitMax: 89 },
+        { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 73, hitMax: 89 },
         { id: "innerRing", label: "Inner Steam Ring", radius: 66, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 60, hitMax: 73 }
       ];
+      this.ringsCoupled = true;
+      this.pinionAngle = 0;
+      this.pinionTargetAngle = 0;
 
       this.selectedId = "looseGear";
       this.inputMode = "keyboard"; // "keyboard" | "mouse"
@@ -200,11 +204,15 @@
       this.sterilized = false;
       this.cycleBtnPulse = 0;
 
-      // 3b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door (4 stops: 0 = aligned top)
+      // 3b. Concentric Rotatable Brass Steam-Channel Rings coupled by an interlocking pinion gear
+      // Starts at (2, 2) -> mathematically solvable in 2 coupled counter-rotating turns -> (0, 0)!
       this.rings = [
-        { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 1, angle: Math.PI * 0.5, targetAngle: Math.PI * 0.5, hitMin: 73, hitMax: 89 },
+        { id: "outerRing", label: "Outer Steam Ring", radius: 79, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 73, hitMax: 89 },
         { id: "innerRing", label: "Inner Steam Ring", radius: 66, state: 2, angle: Math.PI, targetAngle: Math.PI, hitMin: 60, hitMax: 73 }
       ];
+      this.ringsCoupled = true;
+      this.pinionAngle = 0;
+      this.pinionTargetAngle = 0;
 
       this.selectedId = "looseGear";
       this.drag = null;
@@ -748,7 +756,16 @@
         r: 16,
         label: this.rings[1].state === 0
           ? "Inner Steam Ring: ALIGNED  (Q/E/Wheel/Click to turn)"
-          : "Inner Steam Ring: MISALIGNED  (Align notch to top pipe!)"
+          : `Inner Steam Ring: MISALIGNED  (${this.ringsCoupled ? "Coupled — drives Outer Ring!" : "Free"})`
+      });
+      items.push({
+        id: "ringPinion",
+        x: 456 + 52,
+        y: 344 + 52,
+        r: 16,
+        label: this.ringsCoupled
+          ? "Coupling Pinion: ENGAGED (Click to disengage rings)"
+          : "Coupling Pinion: DISENGAGED (Click to couple rings)"
       });
 
       const doorX = this.doorOpenAmt >= 0.45 ? 388 : 456;
@@ -890,22 +907,39 @@
       if (id === "outerRing" || id === "innerRing") {
         const ring = this.rings.find((r) => r.id === id);
         if (!ring) return;
+        const neighbor = this.rings.find((r) => r.id !== id);
+
         ring.state = (ring.state + dir + 4) % 4;
         ring.targetAngle += dir * (Math.PI * 0.5);
+
+        // Interlocking brass pinion transfers counter-rotation to the neighboring ring!
+        if (this.ringsCoupled && neighbor) {
+          const oppDir = -dir;
+          neighbor.state = (neighbor.state + oppDir + 4) % 4;
+          neighbor.targetAngle += oppDir * (Math.PI * 0.5);
+          this.pinionTargetAngle += dir * Math.PI;
+          this._emitSparkles(456 + 52, 344 + 52, "#ffd97d", 6);
+          if (this.gearInstalled) {
+            this.gearBoostVel = clamp(this.gearBoostVel + dir * 4.2, -9, 9);
+          }
+        }
+
         this.moves += 1;
         this.sound.playTone({
           type: "triangle",
-          startFreq: ring.state === 0 ? 540 : 280,
-          endFreq: ring.state === 0 ? 780 : 220,
+          startFreq: this._areRingsAligned() ? 580 : 280,
+          endFreq: this._areRingsAligned() ? 860 : 220,
           duration: 0.14,
           gain: 0.065
         });
-        this._emitSteam(456, 260, ring.state === 0 ? 12 : 5, 0, -0.9);
+        this._emitSteam(456, 260, this._areRingsAligned() ? 14 : 6, 0, -0.9);
         if (this._areRingsAligned()) {
           this._emitSparkles(456, 268, "#72f5c0", 16);
           this._showToast("Steam channels aligned into autoclave!", "#6be8b8");
         } else if (ring.state === 0) {
           this._showToast(`${ring.label} aligned (${this._alignedRingCount()}/2)`, "#8ef2c8");
+        } else if (this.ringsCoupled && neighbor) {
+          this._showToast(`Gear pinion turned ${neighbor.label} oppositely!`, "#ffd278");
         }
         this._syncHUD();
         return;
@@ -1146,6 +1180,19 @@
         };
       }
 
+      // 4a. Interlocking Brass Coupling Pinion Gear between concentric rings
+      const pinOff = this.ringsCoupled ? 0 : 7;
+      if (distToCircle(px, py, 456 + 52 + pinOff, 344 + 52 + pinOff, 18)) {
+        return {
+          id: "ringPinion",
+          label: this.ringsCoupled
+            ? "Coupling Pinion: ENGAGED (Click to disengage rings)"
+            : "Coupling Pinion: DISENGAGED (Click to couple rings)",
+          x: 456 + 52 + pinOff,
+          y: 344 + 26 + pinOff
+        };
+      }
+
       // 4b. Concentric Rotatable Brass Steam-Channel Rings around Autoclave Door
       const doorDist = Math.hypot(px - 456, py - 344);
       for (const ring of this.rings) {
@@ -1230,6 +1277,24 @@
     _interact(id) {
       if (id.startsWith("valve")) {
         this._rotate(id, 1);
+        return;
+      }
+
+      if (id === "ringPinion") {
+        if (this.cycling) {
+          this.sound.errorBuzz();
+          return;
+        }
+        this.ringsCoupled = !this.ringsCoupled;
+        this.moves += 1;
+        this.sound.gearSnap();
+        this._emitSparkles(456 + 52, 344 + 52, this.ringsCoupled ? "#6df7c0" : "#ffcb66", 10);
+        this._showToast(
+          this.ringsCoupled
+            ? "Gear pinion ENGAGED — turning one ring drives its neighbor!"
+            : "Gear pinion DISENGAGED — rings rotate independently",
+          this.ringsCoupled ? "#6be8b8" : "#ffd278"
+        );
         return;
       }
 
@@ -1481,6 +1546,7 @@
       for (const ring of this.rings) {
         ring.angle = lerp(ring.angle, ring.targetAngle, Math.min(1, dt * 10));
       }
+      this.pinionAngle = lerp(this.pinionAngle, this.pinionTargetAngle, Math.min(1, dt * 12));
       // Continuous dynamic pressure increase/decrease driven by valves, door & machine cycle phase
       this._updatePressure(dt);
 
@@ -2273,6 +2339,25 @@
         ctx.arc(cx, cy, ring.radius, 0, Math.PI * 2);
         ctx.stroke();
 
+        // Subtle interlocking gear teeth around the mated inner/outer edges
+        const teethCount = ring.id === "outerRing" ? 28 : 24;
+        const toothDir = ring.id === "outerRing" ? -1 : 1;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ring.angle);
+        ctx.strokeStyle = aligned ? "#72f5c0" : "#6e5128";
+        ctx.lineWidth = 2;
+        for (let t = 0; t < teethCount; t++) {
+          const a = (t / teethCount) * Math.PI * 2;
+          const r0 = ring.radius + toothDir * 4.5;
+          const r1 = ring.radius + toothDir * 6.8;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+          ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+          ctx.stroke();
+        }
+        ctx.restore();
+
         // Rotating engraved steam channel notch & directional rivets
         ctx.save();
         ctx.translate(cx, cy);
@@ -2303,6 +2388,29 @@
         }
         ctx.restore();
       }
+
+      // Interlocking Brass Coupling Pinion Gear visually meshing both concentric rings
+      const pinOffset = this.ringsCoupled ? 0 : 7;
+      const pinX = cx + 52 + pinOffset;
+      const pinY = cy + 52 + pinOffset;
+      const pinHover = this.hover && this.hover.id === "ringPinion";
+      if (pinHover) {
+        ctx.strokeStyle = "rgba(255, 232, 138, 0.9)";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(pinX, pinY, 17, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      this._drawToothedGear(
+        ctx,
+        pinX,
+        pinY,
+        9.5,
+        8,
+        this.pinionAngle,
+        this.ringsCoupled ? "#e0b65c" : "#6d6052",
+        this.ringsCoupled ? "#6df7c0" : "#b89c72"
+      );
 
       // Fixed top alignment key chevron pointing directly down from intake pipe into both rings
       ctx.fillStyle = bothAligned ? "#6df7c0" : "#ffd278";
