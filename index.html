@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Aether Drift — 2D HTML5 Canvas Game</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="game-shell" aria-label="Aether Drift game window">
+    <canvas id="game-canvas" aria-label="Game canvas"></canvas>
+
+    <div class="hud" id="hud" aria-live="polite">
+      <div class="hud-group">
+        <div class="stat">
+          <span class="stat-label">Score</span>
+          <span class="stat-value" id="hud-score">0</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Combo</span>
+          <span class="stat-value accent-gold" id="hud-combo">x1</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Best</span>
+          <span class="stat-value" id="hud-best">0</span>
+        </div>
+      </div>
+
+      <div class="hud-group hud-right">
+        <div class="stat stat-dash" title="Dash charge (Space / Shift)">
+          <span class="stat-label">Dash</span>
+          <div class="dash-bar" aria-hidden="true">
+            <div class="dash-fill" id="hud-dash-fill"></div>
+          </div>
+        </div>
+        <button class="icon-btn" id="btn-debug" type="button" title="Toggle debug metrics (F3)" aria-pressed="false">FPS</button>
+        <button class="icon-btn" id="btn-mute" type="button" title="Toggle sound (M)" aria-pressed="false">SFX</button>
+        <button class="icon-btn" id="btn-pause" type="button" title="Pause game (P)" aria-pressed="false" hidden>II</button>
+      </div>
+    </div>
+
+    <section class="overlay" id="overlay-menu" aria-label="Start screen">
+      <div class="panel">
+        <p class="eyebrow">HTML5 Canvas · Responsive Loop</p>
+        <h1>Aether Drift</h1>
+        <p class="subtitle">
+          Collect amber cores to build your combo, near-miss incoming shards for bonus points, and dash through tight gaps.
+        </p>
+        <div class="controls-grid">
+          <div><kbd>WASD</kbd> / <kbd>Arrows</kbd> <span>Steer</span></div>
+          <div><kbd>Space</kbd> / <kbd>Shift</kbd> <span>Dash</span></div>
+          <div><kbd>Drag</kbd> / <kbd>Tap</kbd> <span>Touch / Mouse</span></div>
+          <div><kbd>P</kbd> <kbd>M</kbd> <kbd>F3</kbd> <span>Pause · Audio · Debug</span></div>
+        </div>
+        <button class="primary-btn" id="btn-play" type="button">Launch</button>
+      </div>
+    </section>
+
+    <section class="overlay" id="overlay-pause" aria-label="Paused" hidden>
+      <div class="panel panel-compact">
+        <h2>Paused</h2>
+        <div class="btn-row">
+          <button class="primary-btn" id="btn-resume" type="button">Resume</button>
+          <button class="secondary-btn" id="btn-restart-pause" type="button">Restart</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="overlay" id="overlay-gameover" aria-label="Game over" hidden>
+      <div class="panel panel-compact">
+        <p class="eyebrow accent-coral">Hull Breached</p>
+        <h2>Game Over</h2>
+        <div class="summary-grid">
+          <div class="summary-item">
+            <span class="stat-label">Score</span>
+            <span class="summary-value" id="over-score">0</span>
+          </div>
+          <div class="summary-item">
+            <span class="stat-label">Best</span>
+            <span class="summary-value accent-gold" id="over-best">0</span>
+          </div>
+          <div class="summary-item">
+            <span class="stat-label">Cores</span>
+            <span class="summary-value" id="over-cores">0</span>
+          </div>
+          <div class="summary-item">
+            <span class="stat-label">Time</span>
+            <span class="summary-value" id="over-time">0s</span>
+          </div>
+        </div>
+        <button class="primary-btn" id="btn-retry" type="button">Play Again</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="js/audio.js" defer></script>
+  <script src="js/engine.js" defer></script>
+  <script src="js/game.js" defer></script>
+</body>
+</html>
