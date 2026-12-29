@@ -3,10 +3,11 @@
 
   const WORLD_W = 960;
   const WORLD_H = 540;
-  const BEST_KEY = "aether_drift_best_v1";
+  const BEST_KEY = "galleon_autoclave_best_v1";
 
   const STATE = {
     MENU: "menu",
+    INSPECT: "inspect",
     PLAYING: "playing",
     PAUSED: "paused",
     GAMEOVER: "gameover"
@@ -20,19 +21,24 @@
     return Math.random() * (max - min) + min;
   }
 
-  class AetherDriftGame {
+  class GalleonAutoclaveGame {
     constructor() {
       this.canvas = document.getElementById("game-canvas");
       this.shell = document.getElementById("game-shell");
       this.sound = new window.SoundFX();
+      this.env = new window.GalleonEnvironment(WORLD_W, WORLD_H);
 
       // DOM HUD & overlay references
       this.ui = {
+        statsGroup: document.getElementById("hud-stats"),
+        dashWrap: document.getElementById("hud-dash-wrap"),
         score: document.getElementById("hud-score"),
         combo: document.getElementById("hud-combo"),
         best: document.getElementById("hud-best"),
         dashFill: document.getElementById("hud-dash-fill"),
         btnPlay: document.getElementById("btn-play"),
+        btnInspect: document.getElementById("btn-inspect"),
+        btnScene: document.getElementById("btn-scene"),
         btnResume: document.getElementById("btn-resume"),
         btnRestartPause: document.getElementById("btn-restart-pause"),
         btnRetry: document.getElementById("btn-retry"),
@@ -60,10 +66,8 @@
       // Juice timers
       this.shakeTime = 0;
       this.shakePower = 0;
-      this.hitStop = 0;
 
       // Entities
-      this.stars = this._createStars(95);
       this.player = this._createPlayer();
       this.cores = [];
       this.hazards = [];
@@ -72,7 +76,7 @@
       this.trail = [];
 
       // Spawn timers
-      this.hazardSpawnTimer = 1.2;
+      this.hazardSpawnTimer = 1.15;
       this.coreRespawnTimer = 0;
 
       this.engine = new window.GameEngine({
@@ -108,12 +112,14 @@
       try {
         localStorage.setItem(BEST_KEY, String(value));
       } catch {
-        // Ignore storage errors (private mode, sandboxed iframe, etc.)
+        // Ignore storage errors
       }
     }
 
     _bindUI() {
       this.ui.btnPlay.addEventListener("click", () => this.startGame());
+      this.ui.btnInspect.addEventListener("click", () => this.toggleInspect());
+      this.ui.btnScene.addEventListener("click", () => this.toggleInspect());
       this.ui.btnRetry.addEventListener("click", () => this.startGame());
       this.ui.btnRestartPause.addEventListener("click", () => this.startGame());
       this.ui.btnResume.addEventListener("click", () => this.togglePause());
@@ -142,22 +148,30 @@
         return;
       }
 
+      if (code === "KeyV") {
+        this.toggleInspect();
+        return;
+      }
+
       if (code === "Backquote" || code === "F3") {
-        e.preventDefault();
+        if (e) e.preventDefault();
         const on = this.engine.toggleDebug();
         this.ui.btnDebug.setAttribute("aria-pressed", String(on));
         return;
       }
 
       if (code === "KeyP" || code === "Escape") {
-        if (this.state === STATE.PLAYING || this.state === STATE.PAUSED) {
+        if (this.state === STATE.INSPECT) {
+          this.state = STATE.MENU;
+          this._syncOverlays();
+        } else if (this.state === STATE.PLAYING || this.state === STATE.PAUSED) {
           this.togglePause();
         }
         return;
       }
 
       if (code === "Enter") {
-        if (this.state === STATE.MENU || this.state === STATE.GAMEOVER) {
+        if (this.state === STATE.MENU || this.state === STATE.GAMEOVER || this.state === STATE.INSPECT) {
           this.startGame();
         }
         return;
@@ -168,30 +182,23 @@
       }
     }
 
-    _createStars(count) {
-      const stars = [];
-      for (let i = 0; i < count; i++) {
-        const depth = Math.random();
-        stars.push({
-          x: Math.random(),
-          y: Math.random(),
-          r: 0.6 + depth * 1.8,
-          speed: 0.008 + depth * 0.032,
-          alpha: 0.25 + depth * 0.6,
-          phase: Math.random() * Math.PI * 2
-        });
+    toggleInspect() {
+      if (this.state === STATE.INSPECT) {
+        this.state = STATE.MENU;
+      } else {
+        this.state = STATE.INSPECT;
       }
-      return stars;
+      this._syncOverlays();
     }
 
     _createPlayer() {
       return {
         x: WORLD_W / 2,
-        y: WORLD_H / 2,
+        y: WORLD_H / 2 + 12,
         vx: 0,
         vy: 0,
-        angle: -Math.PI / 2,
-        radius: 14,
+        angle: 0,
+        radius: 15,
         dashEnergy: 1,
         dashTimer: 0,
         invulnTimer: 0
@@ -210,7 +217,6 @@
       this.elapsed = 0;
       this.shakeTime = 0;
       this.shakePower = 0;
-      this.hitStop = 0;
 
       this.player = this._createPlayer();
       this.cores = [];
@@ -218,7 +224,7 @@
       this.particles = [];
       this.popups = [];
       this.trail = [];
-      this.hazardSpawnTimer = 0.7;
+      this.hazardSpawnTimer = 0.8;
       this.coreRespawnTimer = 0;
       this.engine.consumeDash();
 
@@ -243,8 +249,8 @@
       this.shakeTime = 0.45;
       this.shakePower = 12;
 
-      this._emitBurst(this.player.x, this.player.y, "#ff5f6d", 28, 280);
-      this._emitBurst(this.player.x, this.player.y, "#38e2d4", 18, 220);
+      this._emitBurst(this.player.x, this.player.y, "#e06a4c", 28, 250);
+      this._emitBurst(this.player.x, this.player.y, "#58dce4", 18, 200);
 
       if (this.score > this.bestScore) {
         this.bestScore = this.score;
@@ -261,12 +267,19 @@
     }
 
     _syncOverlays() {
+      const inspecting = this.state === STATE.INSPECT;
       this.ui.overlayMenu.hidden = this.state !== STATE.MENU;
       this.ui.overlayPause.hidden = this.state !== STATE.PAUSED;
       this.ui.overlayGameOver.hidden = this.state !== STATE.GAMEOVER;
+
+      this.ui.statsGroup.hidden = inspecting;
+      this.ui.dashWrap.hidden = inspecting;
       this.ui.btnPause.hidden = this.state !== STATE.PLAYING && this.state !== STATE.PAUSED;
       this.ui.btnPause.setAttribute("aria-pressed", String(this.state === STATE.PAUSED));
       this.ui.btnPause.textContent = this.state === STATE.PAUSED ? "GO" : "II";
+
+      this.ui.btnScene.setAttribute("aria-pressed", String(inspecting));
+      this.ui.btnScene.textContent = inspecting ? "MENU" : "VIEW";
     }
 
     _syncHUD() {
@@ -277,15 +290,16 @@
     }
 
     _spawnCore() {
-      const margin = 64;
+      const marginX = 112;
+      const marginY = 92;
       let x = WORLD_W / 2;
       let y = WORLD_H / 2;
 
-      // Pick a location away from the player for fun movement
+      // Spawn inside the open interior chamber between the boiler and condenser
       for (let attempt = 0; attempt < 12; attempt++) {
-        x = rand(margin, WORLD_W - margin);
-        y = rand(margin, WORLD_H - margin);
-        if (Math.hypot(x - this.player.x, y - this.player.y) > 160) break;
+        x = rand(marginX + 120, WORLD_W - marginX - 120);
+        y = rand(marginY + 56, WORLD_H - marginY - 26);
+        if (Math.hypot(x - this.player.x, y - this.player.y) > 130) break;
       }
 
       this.cores.push({
@@ -299,29 +313,28 @@
 
     _spawnHazard() {
       const side = Math.floor(Math.random() * 4);
-      const pad = 28;
+      const pad = 42;
       let x = 0;
       let y = 0;
 
       if (side === 0) {
-        x = rand(pad, WORLD_W - pad);
-        y = pad;
+        x = rand(180, WORLD_W - 180);
+        y = pad + 42;
       } else if (side === 1) {
-        x = WORLD_W - pad;
-        y = rand(pad, WORLD_H - pad);
+        x = WORLD_W - pad - 42;
+        y = rand(118, WORLD_H - 96);
       } else if (side === 2) {
-        x = rand(pad, WORLD_W - pad);
-        y = WORLD_H - pad;
+        x = rand(180, WORLD_W - 180);
+        y = WORLD_H - pad - 30;
       } else {
-        x = pad;
-        y = rand(pad, WORLD_H - pad);
+        x = pad + 42;
+        y = rand(118, WORLD_H - 96);
       }
 
-      // Aim generally toward the player with a slight spread
-      const aimAngle = Math.atan2(this.player.y - y, this.player.x - x) + rand(-0.28, 0.28);
+      const aimAngle = Math.atan2(this.player.y - y, this.player.x - x) + rand(-0.26, 0.26);
       const difficulty = 1 + Math.min(this.elapsed / 55, 1.45);
-      const speed = rand(155, 225) * difficulty;
-      const radius = rand(13, 21);
+      const speed = rand(145, 215) * difficulty;
+      const radius = rand(14, 21);
 
       this.hazards.push({
         x,
@@ -330,10 +343,10 @@
         vy: Math.sin(aimAngle) * speed,
         radius,
         rot: Math.random() * Math.PI * 2,
-        rotSpeed: rand(-3.6, 3.6),
-        telegraph: 0.72,
+        rotSpeed: rand(-2.8, 2.8),
+        telegraph: 0.78,
         nearMissed: false,
-        sides: Math.random() < 0.5 ? 5 : 6
+        spikes: 8
       });
     }
 
@@ -346,8 +359,8 @@
           y,
           vx: Math.cos(angle) * mag,
           vy: Math.sin(angle) * mag,
-          life: rand(0.25, 0.65),
-          maxLife: 0.65,
+          life: rand(0.28, 0.72),
+          maxLife: 0.72,
           size: rand(2, 4.5),
           color
         });
@@ -361,29 +374,32 @@
     update(dt) {
       this.bgTime += dt;
 
-      // Always drift the starfield softly (except while paused)
       if (this.state !== STATE.PAUSED) {
-        const driftScale = this.state === STATE.PLAYING ? 1.2 : 0.45;
-        for (const s of this.stars) {
-          s.y += s.speed * driftScale * dt;
-          if (s.y > 1.02) {
-            s.y = -0.02;
-            s.x = Math.random();
-          }
-        }
+        this.env.update(dt);
       }
 
       if (this.shakeTime > 0) {
         this.shakeTime = Math.max(0, this.shakeTime - dt);
       }
 
-      // Gentle ambient motion on the menu screen
+      if (this.state === STATE.INSPECT) {
+        this._updateParticlesAndPopups(dt);
+        return;
+      }
+
       if (this.state === STATE.MENU) {
         const t = this.bgTime;
-        this.player.x = WORLD_W / 2 + Math.cos(t * 0.8) * 140;
-        this.player.y = WORLD_H / 2 + Math.sin(t * 1.6) * 58;
-        this.player.angle = Math.atan2(Math.cos(t * 1.6) * 92, -Math.sin(t * 0.8) * 112);
-        this.trail.push({ x: this.player.x, y: this.player.y, life: 0.35, maxLife: 0.35, dash: false });
+        this.player.x = WORLD_W / 2 + Math.cos(t * 0.65) * 140;
+        this.player.y = WORLD_H / 2 + 6 + Math.sin(t * 1.3) * 44;
+        this.player.angle = Math.atan2(Math.cos(t * 1.3) * 58, -Math.sin(t * 0.65) * 91);
+        this.trail.push({
+          x: this.player.x - Math.cos(this.player.angle) * 16,
+          y: this.player.y - Math.sin(this.player.angle) * 16,
+          r: rand(2, 4.2),
+          life: 0.55,
+          maxLife: 0.55,
+          dash: false
+        });
         this._updateParticlesAndPopups(dt);
         return;
       }
@@ -397,14 +413,8 @@
         return;
       }
 
-      if (this.hitStop > 0) {
-        this.hitStop = Math.max(0, this.hitStop - dt);
-        return;
-      }
-
       this.elapsed += dt;
 
-      // Combo decay
       if (this.combo > 1) {
         this.comboTimer -= dt;
         if (this.comboTimer <= 0) {
@@ -424,9 +434,8 @@
       const axis = this.engine.getMoveAxis();
       let dirX = axis.x;
       let dirY = axis.y;
-      let targetSpeed = 305;
+      let targetSpeed = 295;
 
-      // Pointer steering fallback when keyboard movement is idle
       if (!axis.active && this.engine.pointer.active) {
         const dx = this.engine.pointer.worldX - p.x;
         const dy = this.engine.pointer.worldY - p.y;
@@ -434,14 +443,12 @@
         if (dist > 8) {
           dirX = dx / dist;
           dirY = dy / dist;
-          targetSpeed = Math.min(340, dist * 7);
+          targetSpeed = Math.min(330, dist * 7);
         }
       }
 
-      // Recharge dash
       p.dashEnergy = Math.min(1, p.dashEnergy + dt * 0.38);
 
-      // Dash activation
       if (this.engine.consumeDash() && p.dashEnergy >= 0.45 && p.dashTimer <= 0) {
         p.dashEnergy -= 0.45;
         p.dashTimer = 0.2;
@@ -450,19 +457,19 @@
         const dashDirX = dirX || Math.cos(p.angle);
         const dashDirY = dirY || Math.sin(p.angle);
         const dLen = Math.hypot(dashDirX, dashDirY) || 1;
-        p.vx = (dashDirX / dLen) * 690;
-        p.vy = (dashDirY / dLen) * 690;
+        p.vx = (dashDirX / dLen) * 660;
+        p.vy = (dashDirY / dLen) * 660;
 
         this.sound.dash();
         this.shakeTime = 0.08;
         this.shakePower = 4;
-        this._emitBurst(p.x, p.y, "#38e2d4", 10, 170);
+        this._emitBurst(p.x, p.y, "#bff4f8", 12, 160);
       }
 
       if (p.dashTimer > 0) {
         p.dashTimer = Math.max(0, p.dashTimer - dt);
       } else {
-        const accel = 12;
+        const accel = 10.5;
         const desiredVx = dirX * targetSpeed;
         const desiredVy = dirY * targetSpeed;
         p.vx += (desiredVx - p.vx) * Math.min(1, accel * dt);
@@ -476,20 +483,23 @@
       p.x += p.vx * dt;
       p.y += p.vy * dt;
 
-      // Soft playfield bounds with slight bounce feel
-      const margin = p.radius + 10;
-      if (p.x < margin) {
-        p.x = margin;
+      // Keep drone inside the sunken hold walls & deck bounds
+      const minX = 96;
+      const maxX = WORLD_W - 96;
+      const minY = 82;
+      const maxY = WORLD_H - 36;
+      if (p.x < minX) {
+        p.x = minX;
         p.vx = Math.max(0, p.vx);
-      } else if (p.x > WORLD_W - margin) {
-        p.x = WORLD_W - margin;
+      } else if (p.x > maxX) {
+        p.x = maxX;
         p.vx = Math.min(0, p.vx);
       }
-      if (p.y < margin) {
-        p.y = margin;
+      if (p.y < minY) {
+        p.y = minY;
         p.vy = Math.max(0, p.vy);
-      } else if (p.y > WORLD_H - margin) {
-        p.y = WORLD_H - margin;
+      } else if (p.y > maxY) {
+        p.y = maxY;
         p.vy = Math.min(0, p.vy);
       }
 
@@ -498,24 +508,27 @@
         p.angle = Math.atan2(p.vy, p.vx);
       }
 
-      // Thruster ribbon trail
-      this.trail.push({
-        x: p.x,
-        y: p.y,
-        life: p.dashTimer > 0 ? 0.34 : 0.24,
-        maxLife: p.dashTimer > 0 ? 0.34 : 0.24,
-        dash: p.dashTimer > 0
-      });
+      // Propeller bubble wake
+      if (speed > 18 || Math.random() < 0.35) {
+        this.trail.push({
+          x: p.x - Math.cos(p.angle) * 16 + rand(-3, 3),
+          y: p.y - Math.sin(p.angle) * 16 + rand(-3, 3),
+          r: p.dashTimer > 0 ? rand(3.5, 6.5) : rand(1.8, 3.8),
+          life: p.dashTimer > 0 ? 0.55 : 0.48,
+          maxLife: p.dashTimer > 0 ? 0.55 : 0.48,
+          dash: p.dashTimer > 0
+        });
+      }
     }
 
     _updateCores(dt) {
       for (let i = this.cores.length - 1; i >= 0; i--) {
         const c = this.cores[i];
-        c.pulse += dt * 4.5;
+        c.pulse += dt * 4.2;
         c.life -= dt;
 
         const dist = Math.hypot(this.player.x - c.x, this.player.y - c.y);
-        if (dist < this.player.radius + c.radius + 6) {
+        if (dist < this.player.radius + c.radius + 7) {
           this.coresCollected += 1;
           this.combo = Math.min(12, this.combo + 1);
           this.comboTimer = 4.2;
@@ -524,8 +537,8 @@
           this.player.dashEnergy = Math.min(1, this.player.dashEnergy + 0.16);
 
           this.sound.collect(this.combo);
-          this._emitBurst(c.x, c.y, "#ffbe4f", 14, 190);
-          this._addPopup(c.x, c.y - 12, `+${points}`, "#ffbe4f");
+          this._emitBurst(c.x, c.y, "#ffcb6b", 14, 175);
+          this._addPopup(c.x, c.y - 14, `+${points}`, "#ffd685");
 
           this.cores.splice(i, 1);
           continue;
@@ -549,7 +562,7 @@
       this.hazardSpawnTimer -= dt;
       if (this.hazardSpawnTimer <= 0) {
         this._spawnHazard();
-        const interval = Math.max(0.42, 1.38 - this.elapsed * 0.018);
+        const interval = Math.max(0.45, 1.42 - this.elapsed * 0.018);
         this.hazardSpawnTimer = interval;
       }
 
@@ -566,8 +579,7 @@
         h.x += h.vx * dt;
         h.y += h.vy * dt;
 
-        // Cull off-screen hazards
-        if (h.x < -80 || h.x > WORLD_W + 80 || h.y < -80 || h.y > WORLD_H + 80) {
+        if (h.x < -70 || h.x > WORLD_W + 70 || h.y < -70 || h.y > WORLD_H + 70) {
           this.hazards.splice(i, 1);
           continue;
         }
@@ -577,12 +589,11 @@
 
         if (dist < hitDist) {
           if (p.invulnTimer > 0) {
-            // Dashing right through a shard awards a style graze
             if (!h.nearMissed) {
               h.nearMissed = true;
               this.score += 50;
-              this._emitBurst(h.x, h.y, "#38e2d4", 8, 130);
-              this._addPopup(p.x, p.y - 20, "PHASE +50", "#38e2d4");
+              this._emitBurst(h.x, h.y, "#7cecf2", 10, 125);
+              this._addPopup(p.x, p.y - 22, "SURGE +50", "#8cf2f7");
               this.sound.nearMiss();
             }
           } else {
@@ -593,7 +604,7 @@
           h.nearMissed = true;
           this.score += 35;
           this.comboTimer = Math.min(4.5, this.comboTimer + 0.6);
-          this._addPopup(p.x, p.y - 22, "GRAZE +35", "#9df6ef");
+          this._addPopup(p.x, p.y - 22, "GRAZE +35", "#e7be6d");
           this.sound.nearMiss();
         }
       }
@@ -601,8 +612,10 @@
 
     _updateParticlesAndPopups(dt) {
       for (let i = this.trail.length - 1; i >= 0; i--) {
-        this.trail[i].life -= dt;
-        if (this.trail[i].life <= 0) this.trail.splice(i, 1);
+        const t = this.trail[i];
+        t.y -= 26 * dt; // Propeller bubbles float gently upward
+        t.life -= dt;
+        if (t.life <= 0) this.trail.splice(i, 1);
       }
 
       for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -617,132 +630,98 @@
 
       for (let i = this.popups.length - 1; i >= 0; i--) {
         const pop = this.popups[i];
-        pop.y -= 38 * dt;
+        pop.y -= 36 * dt;
         pop.life -= dt;
         if (pop.life <= 0) this.popups.splice(i, 1);
       }
     }
 
     renderBackground(ctx, vp) {
-      const grad = ctx.createRadialGradient(
-        vp.cssWidth * 0.5,
-        vp.cssHeight * 0.45,
-        40,
-        vp.cssWidth * 0.5,
-        vp.cssHeight * 0.5,
-        Math.max(vp.cssWidth, vp.cssHeight) * 0.72
-      );
-      grad.addColorStop(0, "#101b33");
-      grad.addColorStop(0.55, "#090f1d");
-      grad.addColorStop(1, "#050810");
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, vp.cssWidth, vp.cssHeight);
-
-      // Full-bleed parallax starfield extends cleanly into ultrawide/tall margins
-      for (const s of this.stars) {
-        const twinkle = 0.7 + 0.3 * Math.sin(this.bgTime * 2.2 + s.phase);
-        ctx.fillStyle = `rgba(215, 232, 255, ${(s.alpha * twinkle).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(s.x * vp.cssWidth, s.y * vp.cssHeight, s.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      this.env.renderBackdrop(ctx, vp);
     }
 
     renderWorld(ctx) {
       ctx.save();
 
-      // Apply micro screen shake
       if (this.shakeTime > 0) {
         const mag = this.shakePower * (this.shakeTime / 0.45);
         ctx.translate(rand(-mag, mag), rand(-mag, mag));
       }
 
-      this._drawArena(ctx);
-      this._drawTrail(ctx);
-      this._drawCores(ctx);
-      this._drawHazards(ctx);
-      if (this.state !== STATE.GAMEOVER) {
-        this._drawPlayer(ctx);
+      // 1. Sunken galleon interior, wooden decks, rusty pipes, steam machinery & underwater atmosphere
+      this.env.renderInterior(ctx);
+
+      // 2. Gameplay entities (hidden during pure Inspect Hold mode)
+      if (this.state !== STATE.INSPECT) {
+        this._drawTrail(ctx);
+        this._drawCores(ctx);
+        this._drawHazards(ctx);
+        if (this.state !== STATE.GAMEOVER) {
+          this._drawPlayer(ctx);
+        }
+        this._drawParticles(ctx);
+        this._drawPopups(ctx);
       }
-      this._drawParticles(ctx);
-      this._drawPopups(ctx);
 
-      ctx.restore();
-    }
+      // 3. Subtle underwater depth vignette & brass frame edge
+      this.env.renderForeground(ctx);
 
-    _drawArena(ctx) {
-      // Subtle translucent playfield frame so players immediately read boundaries on any aspect ratio
-      ctx.save();
-      ctx.fillStyle = "rgba(10, 17, 32, 0.42)";
-      ctx.beginPath();
-      ctx.roundRect(0, 0, WORLD_W, WORLD_H, 18);
-      ctx.fill();
-
-      // Subtle tactical grid inside the playfield
-      ctx.strokeStyle = "rgba(148, 179, 255, 0.055)";
-      ctx.lineWidth = 1;
-      const step = 60;
-      ctx.beginPath();
-      for (let x = step; x < WORLD_W; x += step) {
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, WORLD_H);
-      }
-      for (let y = step; y < WORLD_H; y += step) {
-        ctx.moveTo(0, y);
-        ctx.lineTo(WORLD_W, y);
-      }
-      ctx.stroke();
-
-      // Arena border
-      ctx.strokeStyle = "rgba(56, 226, 212, 0.24)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(1, 1, WORLD_W - 2, WORLD_H - 2, 18);
-      ctx.stroke();
       ctx.restore();
     }
 
     _drawTrail(ctx) {
-      for (let i = 0; i < this.trail.length; i++) {
-        const t = this.trail[i];
+      for (const t of this.trail) {
         const ratio = t.life / t.maxLife;
+        ctx.strokeStyle = t.dash
+          ? `rgba(196, 250, 255, ${(ratio * 0.72).toFixed(3)})`
+          : `rgba(164, 232, 240, ${(ratio * 0.45).toFixed(3)})`;
         ctx.fillStyle = t.dash
-          ? `rgba(120, 255, 240, ${(ratio * 0.48).toFixed(3)})`
-          : `rgba(56, 226, 212, ${(ratio * 0.25).toFixed(3)})`;
+          ? `rgba(124, 236, 244, ${(ratio * 0.28).toFixed(3)})`
+          : `rgba(98, 206, 222, ${(ratio * 0.14).toFixed(3)})`;
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.arc(t.x, t.y, 4 + ratio * (t.dash ? 8 : 5), 0, Math.PI * 2);
+        ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
         ctx.fill();
+        ctx.stroke();
       }
     }
 
     _drawCores(ctx) {
       for (const c of this.cores) {
-        const pulse = Math.sin(c.pulse) * 2.5;
-        const glow = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, c.radius * 2.8 + pulse);
-        glow.addColorStop(0, "rgba(255, 212, 102, 0.85)");
-        glow.addColorStop(0.5, "rgba(255, 174, 52, 0.22)");
-        glow.addColorStop(1, "rgba(255, 174, 52, 0)");
-
+        const pulse = Math.sin(c.pulse) * 2.2;
+        // Warm glowing amber lantern aura contrasting cool underwater teal
+        const glow = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, c.radius * 3 + pulse);
+        glow.addColorStop(0, "rgba(255, 214, 118, 0.75)");
+        glow.addColorStop(0.5, "rgba(226, 146, 44, 0.22)");
+        glow.addColorStop(1, "rgba(226, 146, 44, 0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, c.radius * 2.8 + pulse, 0, Math.PI * 2);
+        ctx.arc(c.x, c.y, c.radius * 3 + pulse, 0, Math.PI * 2);
         ctx.fill();
 
-        // Crisp diamond core
+        // Brass pressurized lantern-core capsule
         ctx.save();
         ctx.translate(c.x, c.y);
-        ctx.rotate(this.bgTime * 2 + c.pulse * 0.2);
-        ctx.fillStyle = "#ffcf66";
-        ctx.strokeStyle = "#fff5d6";
+        ctx.rotate(this.bgTime * 1.4 + c.pulse * 0.15);
+
+        ctx.fillStyle = "#ffcb66";
+        ctx.strokeStyle = "#fff1c7";
         ctx.lineWidth = 2;
-        const r = c.radius + pulse * 0.35;
+        const r = c.radius + pulse * 0.3;
         ctx.beginPath();
-        ctx.moveTo(0, -r);
-        ctx.lineTo(r, 0);
-        ctx.lineTo(0, r);
-        ctx.lineTo(-r, 0);
-        ctx.closePath();
+        ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
         ctx.fill();
+        ctx.stroke();
+
+        // Cross brass retaining cage
+        ctx.strokeStyle = "#8a5e28";
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.05, 0, Math.PI * 2);
+        ctx.moveTo(-r * 1.05, 0);
+        ctx.lineTo(r * 1.05, 0);
+        ctx.moveTo(0, -r * 1.05);
+        ctx.lineTo(0, r * 1.05);
         ctx.stroke();
         ctx.restore();
       }
@@ -754,48 +733,61 @@
         ctx.translate(h.x, h.y);
 
         if (h.telegraph > 0) {
-          // Telegraphed warning ring before shard launches
-          const ratio = h.telegraph / 0.72;
-          ctx.strokeStyle = `rgba(255, 95, 109, ${(0.35 + (1 - ratio) * 0.65).toFixed(3)})`;
+          const ratio = h.telegraph / 0.78;
+          ctx.strokeStyle = `rgba(224, 106, 76, ${(0.3 + (1 - ratio) * 0.65).toFixed(3)})`;
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(0, 0, h.radius + ratio * 22, 0, Math.PI * 2);
+          ctx.arc(0, 0, h.radius + ratio * 24, 0, Math.PI * 2);
           ctx.stroke();
 
-          ctx.fillStyle = "rgba(255, 95, 109, 0.25)";
+          ctx.fillStyle = "rgba(224, 106, 76, 0.25)";
           ctx.beginPath();
-          ctx.arc(0, 0, h.radius * 0.5, 0, Math.PI * 2);
+          ctx.arc(0, 0, h.radius * 0.45, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
           continue;
         }
 
-        // Glow
-        const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, h.radius * 1.9);
-        glow.addColorStop(0, "rgba(255, 95, 109, 0.45)");
-        glow.addColorStop(1, "rgba(255, 95, 109, 0)");
+        // Subtle danger halo
+        const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, h.radius * 1.8);
+        glow.addColorStop(0, "rgba(214, 78, 52, 0.4)");
+        glow.addColorStop(1, "rgba(214, 78, 52, 0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, 0, h.radius * 1.9, 0, Math.PI * 2);
+        ctx.arc(0, 0, h.radius * 1.8, 0, Math.PI * 2);
         ctx.fill();
 
-        // Rotating polygon shard
+        // Rusted iron spiked sea mine
         ctx.rotate(h.rot);
-        ctx.fillStyle = "#ff4e62";
-        ctx.strokeStyle = "#ffc2c8";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        for (let s = 0; s < h.sides; s++) {
-          const a = (s / h.sides) * Math.PI * 2;
-          const rad = s % 2 === 0 ? h.radius : h.radius * 0.68;
-          const px = Math.cos(a) * rad;
-          const py = Math.sin(a) * rad;
-          if (s === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+        ctx.strokeStyle = "#4d382c";
+        ctx.lineWidth = 3.2;
+        for (let s = 0; s < h.spikes; s++) {
+          const a = (s / h.spikes) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * (h.radius * 0.65), Math.sin(a) * (h.radius * 0.65));
+          ctx.lineTo(Math.cos(a) * (h.radius * 1.24), Math.sin(a) * (h.radius * 1.24));
+          ctx.stroke();
         }
-        ctx.closePath();
+
+        const mineGrad = ctx.createRadialGradient(-4, -4, 2, 0, 0, h.radius);
+        mineGrad.addColorStop(0, "#755240");
+        mineGrad.addColorStop(0.55, "#422c24");
+        mineGrad.addColorStop(1, "#1e1614");
+        ctx.fillStyle = mineGrad;
+        ctx.strokeStyle = "#9c4b32";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, h.radius * 0.88, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+
+        // Blinking red rivet eye
+        const blink = 0.55 + 0.45 * Math.sin(this.bgTime * 7 + h.rot);
+        ctx.fillStyle = `rgba(255, 110, 74, ${blink.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+
         ctx.restore();
       }
     }
@@ -806,34 +798,67 @@
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
 
-      // Soft aura
-      const auraColor = p.invulnTimer > 0 ? "rgba(157, 255, 246, 0.58)" : "rgba(56, 226, 212, 0.34)";
-      const aura = ctx.createRadialGradient(0, 0, 3, 0, 0, p.radius * 2.5);
-      aura.addColorStop(0, auraColor);
-      aura.addColorStop(1, "rgba(56, 226, 212, 0)");
-      ctx.fillStyle = aura;
+      // Directional headlamp beam illuminating nearby murky water
+      ctx.save();
+      ctx.globalCompositeOperation = "screen";
+      const beam = ctx.createLinearGradient(12, 0, 148, 0);
+      beam.addColorStop(0, p.invulnTimer > 0 ? "rgba(182, 255, 252, 0.42)" : "rgba(150, 236, 240, 0.24)");
+      beam.addColorStop(1, "rgba(120, 224, 232, 0)");
+      ctx.fillStyle = beam;
       ctx.beginPath();
-      ctx.arc(0, 0, p.radius * 2.5, 0, Math.PI * 2);
+      ctx.moveTo(12, -5);
+      ctx.lineTo(148, -42);
+      ctx.lineTo(148, 42);
+      ctx.lineTo(12, 5);
+      ctx.closePath();
       ctx.fill();
+      ctx.restore();
 
-      // Sleek delta ship
-      ctx.fillStyle = p.invulnTimer > 0 ? "#d9fffc" : "#38e2d4";
-      ctx.strokeStyle = "#e8ffff";
-      ctx.lineWidth = 2;
+      // Rear brass propeller fins
+      ctx.fillStyle = "#8a6634";
+      ctx.strokeStyle = "#261b10";
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(19, 0);
-      ctx.lineTo(-13, -11);
-      ctx.lineTo(-7, 0);
-      ctx.lineTo(-13, 11);
+      ctx.moveTo(-10, -13);
+      ctx.lineTo(-18, -16);
+      ctx.lineTo(-16, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-10, 13);
+      ctx.lineTo(-18, 16);
+      ctx.lineTo(-16, 4);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      // Cockpit accent
-      ctx.fillStyle = "#08202c";
+      // Vintage riveted brass diving hull
+      const hullGrad = ctx.createLinearGradient(0, -14, 0, 14);
+      hullGrad.addColorStop(0, p.invulnTimer > 0 ? "#f2fffd" : "#e3ba6d");
+      hullGrad.addColorStop(0.5, "#a67936");
+      hullGrad.addColorStop(1, "#4d361b");
+      ctx.fillStyle = hullGrad;
+      ctx.strokeStyle = "#24190c";
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(4, 0, 3.6, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 18, 12.5, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+
+      // Glowing aqua glass bathysphere viewport dome
+      const dome = ctx.createRadialGradient(8, -2, 1, 7, 0, 8);
+      dome.addColorStop(0, "#ffffff");
+      dome.addColorStop(0.5, "#74e8f0");
+      dome.addColorStop(1, "#186274");
+      ctx.fillStyle = dome;
+      ctx.beginPath();
+      ctx.arc(8, 0, 6.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#3a2914";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
       ctx.restore();
     }
 
@@ -865,6 +890,6 @@
   }
 
   window.addEventListener("DOMContentLoaded", () => {
-    window.game = new AetherDriftGame();
+    window.game = new GalleonAutoclaveGame();
   });
 })();

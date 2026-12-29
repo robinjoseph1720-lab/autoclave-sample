@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Aether Drift — 2D HTML5 Canvas Game</title>
+  <title>Galleon Autoclave — Sunken Steam Hold</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main id="game-shell" aria-label="Aether Drift game window">
-    <canvas id="game-canvas" aria-label="Game canvas"></canvas>
+  <main id="game-shell" aria-label="Galleon Autoclave game window">
+    <canvas id="game-canvas" aria-label="Sunken galleon interior game canvas"></canvas>
 
     <div class="hud" id="hud" aria-live="polite">
-      <div class="hud-group">
+      <div class="hud-group" id="hud-stats">
         <div class="stat">
           <span class="stat-label">Score</span>
           <span class="stat-value" id="hud-score">0</span>
@@ -27,12 +27,13 @@
       </div>
 
       <div class="hud-group hud-right">
-        <div class="stat stat-dash" title="Dash charge (Space / Shift)">
-          <span class="stat-label">Dash</span>
+        <div class="stat stat-dash" id="hud-dash-wrap" title="Steam boost (Space / Shift)">
+          <span class="stat-label">Steam</span>
           <div class="dash-bar" aria-hidden="true">
             <div class="dash-fill" id="hud-dash-fill"></div>
           </div>
         </div>
+        <button class="icon-btn" id="btn-scene" type="button" title="Toggle scene view (V)" aria-pressed="false">VIEW</button>
         <button class="icon-btn" id="btn-debug" type="button" title="Toggle debug metrics (F3)" aria-pressed="false">FPS</button>
         <button class="icon-btn" id="btn-mute" type="button" title="Toggle sound (M)" aria-pressed="false">SFX</button>
         <button class="icon-btn" id="btn-pause" type="button" title="Pause game (P)" aria-pressed="false" hidden>II</button>
@@ -41,24 +42,27 @@
 
     <section class="overlay" id="overlay-menu" aria-label="Start screen">
       <div class="panel">
-        <p class="eyebrow">HTML5 Canvas · Responsive Loop</p>
-        <h1>Aether Drift</h1>
+        <p class="eyebrow">Sunken Steam Hold · HTML5 Canvas</p>
+        <h1>Galleon Autoclave</h1>
         <p class="subtitle">
-          Collect amber cores to build your combo, near-miss incoming shards for bonus points, and dash through tight gaps.
+          Pilot your brass diving drone through the flooded boiler deck. Recover amber steam cores, graze rusted mines for bonus pressure, and vent-boost clear.
         </p>
         <div class="controls-grid">
-          <div><kbd>WASD</kbd> / <kbd>Arrows</kbd> <span>Steer</span></div>
-          <div><kbd>Space</kbd> / <kbd>Shift</kbd> <span>Dash</span></div>
+          <div><kbd>WASD</kbd> / <kbd>Arrows</kbd> <span>Steer Drone</span></div>
+          <div><kbd>Space</kbd> / <kbd>Shift</kbd> <span>Steam Dash</span></div>
           <div><kbd>Drag</kbd> / <kbd>Tap</kbd> <span>Touch / Mouse</span></div>
-          <div><kbd>P</kbd> <kbd>M</kbd> <kbd>F3</kbd> <span>Pause · Audio · Debug</span></div>
+          <div><kbd>V</kbd> <kbd>P</kbd> <kbd>M</kbd> <kbd>F3</kbd> <span>View · Pause · SFX · FPS</span></div>
         </div>
-        <button class="primary-btn" id="btn-play" type="button">Launch</button>
+        <div class="btn-row">
+          <button class="primary-btn" id="btn-play" type="button">Dive In</button>
+          <button class="secondary-btn" id="btn-inspect" type="button">Inspect Hold</button>
+        </div>
       </div>
     </section>
 
     <section class="overlay" id="overlay-pause" aria-label="Paused" hidden>
       <div class="panel panel-compact">
-        <h2>Paused</h2>
+        <h2>Hold Paused</h2>
         <div class="btn-row">
           <button class="primary-btn" id="btn-resume" type="button">Resume</button>
           <button class="secondary-btn" id="btn-restart-pause" type="button">Restart</button>
@@ -68,8 +72,8 @@
 
     <section class="overlay" id="overlay-gameover" aria-label="Game over" hidden>
       <div class="panel panel-compact">
-        <p class="eyebrow accent-coral">Hull Breached</p>
-        <h2>Game Over</h2>
+        <p class="eyebrow accent-coral">Pressure Breach</p>
+        <h2>Hull Flooded</h2>
         <div class="summary-grid">
           <div class="summary-item">
             <span class="stat-label">Score</span>
@@ -88,13 +92,14 @@
             <span class="summary-value" id="over-time">0s</span>
           </div>
         </div>
-        <button class="primary-btn" id="btn-retry" type="button">Play Again</button>
+        <button class="primary-btn" id="btn-retry" type="button">Dive Again</button>
       </div>
     </section>
   </main>
 
   <script src="js/audio.js" defer></script>
   <script src="js/engine.js" defer></script>
+  <script src="js/environment.js" defer></script>
   <script src="js/game.js" defer></script>
 </body>
 </html>
